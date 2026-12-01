@@ -230,3 +230,14 @@ test_agent_guard_paths_symlinked_vault_entries_do_not_widen() {
   assert_eq ask "$(ag_ppath Write '~/Notes/x.md' | cut -f1)" "vault root symlinked outside its parent"
   rm -rf "$T"
 }
+
+test_agent_guard_paths_vault_git_control_files_ask() {
+  ag_path_setup
+  local T="$AG_T" f
+  mkdir -p "$T/home/Notes/notes"
+  for f in '~/Notes/.gitignore' '~/Notes/.gitattributes' '~/Notes/.GITIGNORE'; do
+    assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault git control file asks: $f"
+  done
+  assert_eq none "$(ag_ppath Write '~/Notes/notes/x.md' | cut -f1)" "ordinary note still allowed"
+  rm -rf "$T"
+}

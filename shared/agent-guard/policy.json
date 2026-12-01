@@ -89,7 +89,7 @@
     "paths": ["~/.claude", "~/.config/opencode"]
   },
   "writeAllowed": ["~/Notes"],
-  "writeAllowedExcept": ["~/Notes/.git", "~/Notes/.obsidian"],
+  "writeAllowedExcept": ["~/Notes/.git", "~/Notes/.obsidian", "~/Notes/.gitignore", "~/Notes/.gitattributes"],
   "secretPaths": ["~/.ssh/id_*", "~/.aws/credentials", "**/.env", "**/.env.*"],
   "secretExcept": ["*.pub", "*.example", "*.sample", "*.template"],
   "secretSafeTools": ["ls", "stat", "chmod", "chown", "test", "[", "[[", "cd", "pushd", "rm", "unlink", "touch", "echo", "printf", "ssh", "ssh-add", "ssh-keygen", "git add", "git check-ignore"],
