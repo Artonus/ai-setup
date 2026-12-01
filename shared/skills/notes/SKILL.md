@@ -1,0 +1,53 @@
+---
+name: notes
+description: Use when recalling or storing facts, when the user asks what was decided or learned, asks to save or find a note, or mentions anything about ~/Notes. Agent memory and the user's notes both live as Markdown files in ~/Notes. Use proactively after a decision, a non-obvious fix, a gotcha, a stated preference or research worth keeping.
+---
+
+# Notes and memory in ~/Notes
+
+Agent memory and the user's notes are Markdown files in one vault, `~/Notes` (override with `$NOTES_DIR`). The vault is its own git repo, synced through GitHub. This skill is the single source of rules. It replaces the Memory and Notes sections of `AGENTS.md` and the `trilium-notes` skill.
+
+## Layout
+
+- `INDEX.md`: generated list of every file with its description and tags. Git-ignored. Never edit it.
+- `memory/`: facts for agents. Short, dated, one fact per file.
+- `work/`: work notes and work memory. Git-ignored, exists only on the work laptop. Same shape inside: `work/memory/` and topic folders.
+- Topic folders (existing): the user's personal notes.
+
+Every file starts with frontmatter:
+
+```yaml
+---
+description: One sentence saying what the file holds.
+tags: [tag-one, tag-two]
+updated: 2026-12-01
+---
+```
+
+## Recall
+
+At session start the hook injects the index and these rules. Do not ask the user for facts that are already stored.
+
+1. Read the injected index. If it is missing, read `~/Notes/INDEX.md`.
+2. Search names, descriptions and tags: `rg -i "<term>" ~/Notes --glob '*.md'`.
+3. Read only the files that match. Do not read the whole vault.
+
+## Store
+
+- One fact per file. Put agent facts in `memory/`, notes in the best-fitting topic folder.
+- Work content goes under `work/`, never outside it.
+- Search first. When a fact changes, edit the file in place and set `updated`. Git keeps the history.
+- Write dated, plain sentences that name their subject ("As of 2026-12-01 the billing retry job is owned by team Beta.").
+- Reuse existing tags from the index. The vocabulary is fixed: add a new tag only when none fits.
+- Never store secrets, tokens or credentials.
+- Never delete or move a note without the user's confirmation.
+- Do not commit or push in the vault. `notes-sync` pulls, scans for secrets, commits as `sync` and pushes after each write.
+- Skip trivia, temporary debugging output and anything already stored.
+
+When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited and nothing was stored.
+
+## Tools
+
+- `notes-index` rebuilds `INDEX.md` (about 100 lines).
+- `notes-sync` pulls, scans, commits and pushes. `work/` is never committed.
+- `notes-hook` runs both from the session-start, after-write and before-stop hooks.

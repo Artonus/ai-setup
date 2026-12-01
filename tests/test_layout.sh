@@ -242,10 +242,6 @@ test_layout_agents_md_memory_section_uses_agent_memory() {
   if ! grep -qE 'memory_search|#core|memory-search' "$f"; then ok; else fail "AGENTS.md still mentions the old Trilium memory tools"; fi
 }
 
-test_layout_agent_memory_smoke_script_is_executable() {
-  if [ -x "$ROOT/tools/bin/agent-memory-smoke" ]; then ok; else fail "tools/bin/agent-memory-smoke missing or not executable"; fi
-}
-
 test_layout_meeting_notes_agent_has_shared_frontmatter() {
   local f="$ROOT/shared/agents/meeting-notes.md" keys
   if [ -f "$f" ]; then ok; else fail "missing shared/agents/meeting-notes.md"; return; fi
@@ -272,4 +268,12 @@ test_layout_meeting_tools_are_executable() {
   for f in tools/bin/meeting-rec tools/bin/meeting-transcribe tools/lib/merge-tracks.py; do
     if [ -x "$ROOT/$f" ]; then ok; else fail "$f is not executable"; fi
   done
+}
+
+test_layout_notes_skill_exists_with_frontmatter() {
+  local f="$ROOT/shared/skills/notes/SKILL.md"
+  if [ -f "$f" ]; then ok; else fail "missing shared/skills/notes/SKILL.md"; return; fi
+  if [ "$(head -1 "$f")" = "---" ]; then ok; else fail "notes skill does not start with frontmatter"; fi
+  if grep -q '^name: notes$' "$f"; then ok; else fail "notes skill lacks name: notes"; fi
+  if grep -q '^description: ' "$f"; then ok; else fail "notes skill lacks a description line"; fi
 }
