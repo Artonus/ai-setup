@@ -320,9 +320,17 @@ def _is_secret(path: str, policy: dict, ctx: Ctx) -> bool:
 
 
 def _write_allowed(path: str, policy: dict, ctx: Ctx) -> bool:
-    """True when the real path sits under a policy writeAllowed root (symlinks cannot escape)."""
-    roots = [_real(_lex(_expand_home(p, ctx))) for p in policy.get("writeAllowed", [])]
-    return any(_under(_real(path), r) for r in roots)
+    """True when the path is lexically and really under a writeAllowed root and not under a
+    writeAllowedExcept path. A root that resolves outside its own parent widens nothing."""
+    if _in_any(path, policy.get("writeAllowedExcept", []), ctx):
+        return False
+    for pat in policy.get("writeAllowed", []):
+        root = _lex(_expand_home(pat, ctx))
+        if not _under(_real(root), _real(os.path.dirname(root))):
+            continue
+        if _under(_lex(path), root) and _under(_real(path), _real(root)):
+            return True
+    return False
 
 
 def _outside(path: str, ctx: Ctx) -> bool:

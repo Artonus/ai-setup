@@ -173,12 +173,40 @@ test_ag_paths_tmp_script_not_in_project() {
 
 test_agent_guard_paths_allow_vault_writes() {
   ag_path_setup
-  local T="$AG_T" r
-  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/work/memory"
-  for r in 'Write ~/Notes/memory/x.md' 'Edit ~/Notes/work/memory/x.md' 'Write ~/Notes/memory/y/z.md'; do
-    set -- $r
-    assert_eq none "$(ag_ppath "$1" "$2" | cut -f1)" "vault write allowed: $2"
+  local T="$AG_T" f
+  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/work/memory" "$T/home/Notes/notes" "$T/home/Notes/Programming Languages"
+  for f in '~/Notes/notes/x.md' '~/Notes/Cloud/AWS/x.md' '~/Notes/memory/x.md' '~/Notes/work/memory/x.md' '~/Notes/Programming Languages/c sharp.md'; do
+    assert_eq none "$(ag_ppath Write "$f" | cut -f1)" "vault write allowed: $f"
   done
+  assert_eq none "$(ag_ppath Edit '~/Notes/work/memory/x.md' | cut -f1)" "Edit allowed"
   assert_eq ask "$(ag_ppath Write '~/.zshrc' | cut -f1)" "protected paths still ask"
+  rm -rf "$T"
+}
+
+test_agent_guard_paths_vault_exclusions_and_lookalikes_ask() {
+  ag_path_setup
+  local T="$AG_T" f
+  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/.git/hooks" "$T/home/Notes2" "$T/home/NotesX"
+  for f in '~/Notes/.git/hooks/post-commit' '~/Notes/.git/config' '~/Notes/.obsidian/plugins/x/main.js' \
+           '~/Notes/memory/../.git/config' '~/Notes2/x.md' '~/NotesX/y.md' '~/Notes/../foo.txt'; do
+    assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault write asks: $f"
+  done
+  rm -rf "$T"
+}
+
+test_agent_guard_paths_symlinked_vault_entries_do_not_widen() {
+  ag_path_setup
+  local T="$AG_T"
+  mkdir -p "$T/home/Notes" "$T/outside/etc" "$T/home/Notes/.git"
+  ln -s "$T/outside/etc" "$T/home/Notes/memory"
+  assert_eq ask "$(ag_ppath Write "$T/outside/etc/hosts" | cut -f1)" "target of a symlinked memory dir"
+  assert_eq ask "$(ag_ppath Write '~/Notes/memory/hosts' | cut -f1)" "write through the symlink leaves the vault"
+  rm "$T/home/Notes/memory"; ln -s "$T/home" "$T/home/Notes/memory"
+  assert_eq ask "$(ag_ppath Write '~/foo.txt' | cut -f1)" "memory -> HOME does not allow HOME"
+  assert_eq ask "$(ag_ppath Write '~/bin/agent-guard' | cut -f1)" "memory -> HOME does not allow ~/bin"
+  rm "$T/home/Notes/memory"; ln -s "$T/home/Notes/.git" "$T/home/Notes/memory"
+  assert_eq ask "$(ag_ppath Write '~/Notes/memory/config' | cut -f1)" "symlink into .git asks"
+  rm "$T/home/Notes/memory"; rm -rf "$T/home/Notes"; ln -s "$T/outside" "$T/home/Notes"
+  assert_eq ask "$(ag_ppath Write '~/Notes/x.md' | cut -f1)" "vault root symlinked outside its parent"
   rm -rf "$T"
 }
