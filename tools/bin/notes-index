@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Generate INDEX.md for the notes vault: one line per described note.
+
+    notes-index [--root DIR] [--max-lines N]
+
+Root defaults to $NOTES_DIR or ~/Notes. Writes <root>/INDEX.md atomically and prints its path.
+Line format: "- <relative path> — <description> [tag, tag]". Order: memory/, work/memory/, then the
+rest by `updated` descending, then path. Notes without a description are summed per top-level folder.
+Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+SKIP_TOP = {"Templates", "Excalidraw", "Files", "docs"}
+
+
+def _strip_quotes(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def parse_frontmatter(text: str) -> dict:
+    """Return description, tags and updated from leading frontmatter; {} when missing or malformed."""
+    lines = text.lstrip("﻿").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    end = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() in ("---", "..."):
+            end = i
+            break
+    if end is None:
+        return {}
+    result = {"description": "", "tags": [], "updated": ""}
+    key = None
+    for line in lines[1:end]:
+        if line[:1] in (" ", "\t") or line.lstrip().startswith("- "):
+            if key == "tags" and line.strip().startswith("- "):
+                tag = _strip_quotes(line.strip()[2:])
+                if tag:
+                    result["tags"].append(tag)
+            continue
+        if ":" not in line:
+            key = None
+            continue
+        name, _, value = line.partition(":")
+        key = name.strip().lower()
+        value = value.strip()
+        if key == "description":
+            result["description"] = _strip_quotes(value)
+        elif key == "updated":
+            result["updated"] = _strip_quotes(value)
+        elif key == "tags":
+            if value.startswith("[") and value.endswith("]"):
+                value = value[1:-1]
+            result["tags"] = [t for t in (_strip_quotes(p) for p in value.split(",")) if t]
+    result["description"] = " ".join(result["description"].split())
+    return result
+
+
+def _walk(root: Path):
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root)
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(".") and not (rel_dir == Path(".") and d in SKIP_TOP)
+        )
+        for name in sorted(filenames):
+            if not name.endswith(".md") or name.startswith("."):
+                continue
+            if rel_dir == Path(".") and name == "INDEX.md":
+                continue
+            yield Path(dirpath) / name
+
+
+def _group(rel: str) -> int:
+    if rel.startswith("memory/"):
+        return 0
+    if rel.startswith("work/memory/"):
+        return 1
+    return 2
+
+
+def build_index(root: Path, max_lines: int = 100) -> str:
+    root = Path(root)
+    described = []  # (group, updated, rel, line)
+    undescribed = {}  # folder -> count
+    for path in _walk(root):
+        rel = path.relative_to(root).as_posix()
+        try:
+            meta = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if meta.get("description"):
+            tags = meta["tags"]
+            line = "- %s — %s" % (rel, meta["description"])
+            if tags:
+                line += " [%s]" % ", ".join(tags)
+            described.append((_group(rel), meta["updated"], rel, line))
+        else:
+            top = rel.split("/", 1)[0] + "/" if "/" in rel else "(root)/"
+            undescribed[top] = undescribed.get(top, 0) + 1
+    # Group asc; for the rest `updated` desc then path asc. Two stable sorts.
+    described.sort(key=lambda e: e[2])
+    described.sort(key=lambda e: e[1], reverse=True)
+    described.sort(key=lambda e: e[0])
+    entries = [(e[3], 1) for e in described]
+    for folder in sorted(undescribed):
+        n = undescribed[folder]
+        entries.append(("- %s — %d notes without description (search with rg)" % (folder, n), n))
+    max_lines = max(max_lines, 1)
+    if len(entries) > max_lines:
+        keep = max(max_lines - 1, 0)
+        dropped = sum(n for _, n in entries[keep:])
+        entries = entries[:keep] + [("- … %d more notes (use rg)" % dropped, 0)]
+    return "".join(line + "\n" for line, _ in entries)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Generate INDEX.md for the notes vault.")
+    parser.add_argument("--root", default=os.environ.get("NOTES_DIR") or str(Path.home() / "Notes"))
+    parser.add_argument("--max-lines", type=int, default=100)
+    args = parser.parse_args(argv)
+    root = Path(args.root).expanduser()
+    if not root.is_dir():
+        print("notes-index: not a directory: %s" % root, file=sys.stderr)
+        return 1
+    content = build_index(root, args.max_lines)
+    fd, tmp = tempfile.mkstemp(prefix=".INDEX.", suffix=".tmp", dir=str(root))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp, root / "INDEX.md")
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    print(root / "INDEX.md")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
