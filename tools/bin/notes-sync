@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Sync the notes vault (a git repo) through its remote.
+#
+#   notes-sync [--root DIR] [--pull-only]
+#
+# Root defaults to $NOTES_DIR or ~/Notes. work/ must be git-ignored; it is never committed or pushed.
+# Exit codes: 0 done or nothing to do, 1 secret found (nothing committed), 2 conflict (aborted,
+# <root>/.sync-notice written), 3 unsafe setup (work/ not ignored).
+set -u
+
+root="${NOTES_DIR:-$HOME/Notes}"
+pull_only=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --root) root="${2:?--root needs a directory}"; shift 2 ;;
+    --pull-only) pull_only=1; shift ;;
+    *) echo "notes-sync: unknown argument: $1" >&2; exit 64 ;;
+  esac
+done
+
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ConnectTimeout=5 -o BatchMode=yes"
+export GIT_TERMINAL_PROMPT=0
+
+g() { git -C "$root" -c core.quotepath=off "$@"; }
+
+[ -d "$root/.git" ] || { echo "notes-sync: $root is not a git repository" >&2; exit 0; }
+
+if ! g check-ignore -q work/x; then
+  echo "notes-sync: refusing to run, work/ is not git-ignored in $root" >&2
+  exit 3
+fi
+
+# Keep the notice file out of commits.
+exclude="$root/.git/info/exclude"
+mkdir -p "$root/.git/info"
+grep -qxF '.sync-notice' "$exclude" 2> /dev/null || printf '.sync-notice\n' >> "$exclude"
+
+# Lock: a directory, stale after 300 s.
+lock="$root/.git/notes-sync.lock"
+if ! mkdir "$lock" 2> /dev/null; then
+  if [ -n "$(find "$lock" -maxdepth 0 -mmin +5 2> /dev/null)" ]; then
+    rm -rf "$lock"
+    mkdir "$lock" 2> /dev/null || exit 0
+  else
+    exit 0
+  fi
+fi
+trap 'rmdir "$lock" 2> /dev/null' EXIT
+
+remote="$(g remote | head -n 1)"
+rm -f "$root/.sync-notice"
+
+# Pull
+if [ -n "$remote" ] && g rev-parse --abbrev-ref '@{u}' > /dev/null 2>&1; then
+  if ! pull_out="$(g pull --rebase --autostash -q 2>&1)"; then
+    gitdir="$(g rev-parse --git-dir)"
+    case $gitdir in /*) ;; *) gitdir="$root/$gitdir" ;; esac
+    if [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ]; then
+      g rebase --abort > /dev/null 2>&1
+      printf 'notes-sync: rebase conflict on %s; aborted, local files untouched. Resolve by hand.\n' "$(date +%F)" > "$root/.sync-notice"
+      echo "notes-sync: conflict, rebase aborted" >&2
+      exit 2
+    fi
+    echo "notes-sync: pull failed (offline?): $(printf '%s' "$pull_out" | head -n 1)" >&2
+  fi
+fi
+
+if [ -n "$(g diff --name-only --diff-filter=U)" ]; then
+  # Autostash could not be re-applied: the edit stays in the stash, the tree goes back to HEAD.
+  g reset -q --hard HEAD
+  printf 'notes-sync: local edits conflict with remote changes; they are kept in `git stash` in %s.\n' "$root" > "$root/.sync-notice"
+  echo "notes-sync: conflict, local edits kept in git stash" >&2
+  exit 2
+fi
+
+[ "$pull_only" -eq 1 ] && exit 0
+
+g add -A
+if g diff --cached --quiet; then
+  staged=0
+else
+  staged=1
+fi
+
+# Secret scan on the staged diff; prints file:line only.
+if [ "$staged" -eq 1 ]; then
+  found=0
+  shopt -s nocasematch
+  while IFS=$'\t' read -r f n content; do
+    hit=0
+    if [[ $content =~ -----BEGIN[[:space:]A-Z]*PRIVATE[[:space:]]KEY----- ]]; then hit=1
+    elif [[ $content =~ AKIA[0-9A-Z]{16} ]]; then hit=1
+    elif [[ $content =~ (ghp_|sk-)[A-Za-z0-9_-]{20,} ]]; then hit=1
+    elif [[ $content =~ (password|secret|token|api_key)[^[:space:]]*[[:space:]]*[:=][[:space:]]*[^[:space:]]{8,} ]]; then hit=1
+    fi
+    if [ "$hit" -eq 1 ]; then
+      echo "notes-sync: possible secret at $f:$n" >&2
+      found=1
+    fi
+  done < <(g diff --cached -U0 --no-color | awk '
+    /^\+\+\+ / { f = substr($0, 7); sub(/\t.*$/, "", f); next }
+    /^@@ / { s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
+    /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }')
+  shopt -u nocasematch
+  if [ "$found" -eq 1 ]; then
+    g reset -q
+    exit 1
+  fi
+  g commit -q -m sync || exit 0
+fi
+
+# Push
+if [ -n "$remote" ]; then
+  if g rev-parse --abbrev-ref '@{u}' > /dev/null 2>&1; then
+    g push -q 2> /dev/null || echo "notes-sync: push failed, will retry next run" >&2
+  else
+    g push -q -u "$remote" HEAD 2> /dev/null || echo "notes-sync: push failed, will retry next run" >&2
+  fi
+fi
+exit 0

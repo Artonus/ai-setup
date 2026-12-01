@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Tests for tools/bin/notes-sync. Remotes are local bare repos under $T; no network, no ssh.
+
+ns() { bash "$ROOT/tools/bin/notes-sync" "$@"; }
+
+ns_git_env() {
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+}
+
+# ns_setup: bare remote $T/remote.git, clones $T/a and $T/b, with a pushed first commit.
+ns_setup() {
+  ns_git_env
+  git init -q --bare -b main "$T/remote.git"
+  git clone -q "$T/remote.git" "$T/a" 2> /dev/null
+  git -C "$T/a" checkout -q -b main 2> /dev/null
+  printf 'work/\n' > "$T/a/.gitignore"
+  printf 'line one\nline two\n' > "$T/a/shared.md"
+  git -C "$T/a" add -A
+  git -C "$T/a" commit -q -m init
+  git -C "$T/a" push -q -u origin main 2> /dev/null
+  git clone -q "$T/remote.git" "$T/b" 2> /dev/null
+}
+
+ns_remote_count() { git -C "$T/remote.git" log --format=%s main | grep -c '^sync$'; }
+
+test_notes_sync_commits_and_pushes_changes() {
+  ns_setup
+  printf 'hello\n' > "$T/a/new.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "exit code"
+  assert_eq 1 "$(ns_remote_count)" "remote has one sync commit"
+  assert_eq "" "$(git -C "$T/a" status --porcelain)" "tree is clean"
+}
+
+test_notes_sync_noop_when_clean() {
+  ns_setup
+  local before after rc=0
+  before="$(git -C "$T/a" rev-parse HEAD)"
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  after="$(git -C "$T/a" rev-parse HEAD)"
+  assert_eq 0 "$rc" "exit code"
+  assert_eq "$before" "$after" "no new commit"
+}
+
+test_notes_sync_blocks_secret_without_leaking_value() {
+  ns_setup
+  local before out rc=0
+  before="$(git -C "$T/a" rev-parse HEAD)"
+  printf 'fine\ntoken = abcdefgh12345678\n' > "$T/a/creds.md"
+  out="$(ns --root "$T/a" 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "exit code"
+  assert_eq "$before" "$(git -C "$T/a" rev-parse HEAD)" "nothing committed"
+  assert_eq "" "$(git -C "$T/a" diff --cached --name-only)" "index is unstaged"
+  assert_contains "$out" "creds.md:2" "file and line are named"
+  case $out in *abcdefgh12345678*) fail "output leaks the secret value" ;; *) ok ;; esac
+}
+
+test_notes_sync_conflict_aborts_cleanly() {
+  ns_setup
+  printf 'line one\nremote change\n' > "$T/a/shared.md"
+  ns --root "$T/a" > /dev/null 2>&1
+  printf 'line one\nlocal change\n' > "$T/b/shared.md"
+  git -C "$T/b" add -A
+  git -C "$T/b" commit -q -m local
+  local rc=0
+  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
+  assert_eq 2 "$rc" "exit code"
+  [ -f "$T/b/.sync-notice" ] && ok || fail ".sync-notice missing"
+  [ -d "$T/b/.git/rebase-merge" ] || [ -d "$T/b/.git/rebase-apply" ] && fail "rebase still in progress" || ok
+  assert_contains "$(cat "$T/b/shared.md")" "local change" "local edit intact"
+  assert_eq "" "$(git -C "$T/b" status --porcelain | grep -v '^??')" "no conflicted or modified files"
+}
+
+test_notes_sync_autostash_conflict_keeps_local_edit_in_stash() {
+  ns_setup
+  printf 'line one\nremote change\n' > "$T/a/shared.md"
+  ns --root "$T/a" > /dev/null 2>&1
+  printf 'line one\nlocal change\n' > "$T/b/shared.md"
+  local rc=0
+  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
+  assert_eq 2 "$rc" "exit code"
+  [ -f "$T/b/.sync-notice" ] && ok || fail ".sync-notice missing"
+  assert_contains "$(git -C "$T/b" stash show -p 2> /dev/null)" "local change" "edit is kept in the stash"
+  assert_eq "" "$(git -C "$T/b" diff --name-only --diff-filter=U)" "no unmerged files"
+}
+
+test_notes_sync_refuses_when_work_not_ignored() {
+  ns_setup
+  local before rc=0
+  : > "$T/a/.gitignore"
+  git -C "$T/a" add -A
+  git -C "$T/a" commit -q -m noignore
+  before="$(git -C "$T/a" rev-parse HEAD)"
+  printf 'x\n' > "$T/a/new.md"
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 3 "$rc" "exit code"
+  assert_eq "$before" "$(git -C "$T/a" rev-parse HEAD)" "nothing committed"
+  assert_eq "" "$(git -C "$T/a" diff --cached --name-only)" "nothing staged"
+}
+
+test_notes_sync_never_publishes_work_directory() {
+  ns_setup
+  mkdir -p "$T/a/work"
+  printf 'private\n' > "$T/a/work/x.md"
+  printf 'public\n' > "$T/a/pub.md"
+  ns --root "$T/a" > /dev/null 2>&1
+  local files
+  files="$(git -C "$T/remote.git" ls-tree -r --name-only main)"
+  assert_contains "$files" "pub.md" "public note is pushed"
+  case $files in *work*) fail "work/ reached the remote" ;; *) ok ;; esac
+}
+
+test_notes_sync_handles_spaces_and_polish_names() {
+  ns_setup
+  mkdir -p "$T/a/Zażółć gęślą"
+  printf 'x\n' > "$T/a/Zażółć gęślą/jaźń notatka.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "exit code"
+  assert_eq 1 "$(ns_remote_count)" "synced"
+  assert_contains "$(git -C "$T/remote.git" ls-tree -r --name-only -z main | tr '\0' '\n')" "jaźń notatka.md" "file is on the remote"
+}
+
+test_notes_sync_pull_only_leaves_local_changes_uncommitted() {
+  ns_setup
+  printf 'remote file\n' > "$T/a/fromA.md"
+  ns --root "$T/a" > /dev/null 2>&1
+  printf 'local only\n' > "$T/b/local.md"
+  local rc=0
+  ns --root "$T/b" --pull-only > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "exit code"
+  [ -f "$T/b/fromA.md" ] && ok || fail "pull did not bring remote file"
+  assert_eq "?? local.md" "$(git -C "$T/b" status --porcelain)" "local change stays uncommitted"
+  assert_eq 1 "$(ns_remote_count)" "no extra commit on remote"
+}
+
+test_notes_sync_without_remote_commits_locally() {
+  ns_git_env
+  mkdir "$T/solo"
+  git -C "$T/solo" init -q
+  printf 'work/\n' > "$T/solo/.gitignore"
+  printf 'a\n' > "$T/solo/a.md"
+  local rc=0
+  ns --root "$T/solo" > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "exit code"
+  assert_eq "sync" "$(git -C "$T/solo" log -1 --format=%s)" "committed locally"
+}
+
+test_notes_sync_stale_lock_is_ignored_fresh_lock_skips() {
+  ns_setup
+  printf 'x\n' > "$T/a/new.md"
+  mkdir "$T/a/.git/notes-sync.lock"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "fresh lock: exit code"
+  assert_eq 0 "$(ns_remote_count)" "fresh lock: no work done"
+  touch -t 202001010000 "$T/a/.git/notes-sync.lock"
+  rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "stale lock: exit code"
+  assert_eq 1 "$(ns_remote_count)" "stale lock: work done"
+  [ -d "$T/a/.git/notes-sync.lock" ] && fail "lock left behind" || ok
+}
