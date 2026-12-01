@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,7 @@ HERE = Path(os.path.realpath(__file__)).parent
 PULL_TIMEOUT = 10
 INDEX_TIMEOUT = 10
 SYNC_INTERVAL = 60
-NUDGE = {"decision": "block", "reason": "Store what is worth keeping in memory/, or say there is nothing."}
+NUDGE = {"decision": "block", "reason": "Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."}
 RULES = """Notes rules (vault: {root}):
 - Before work, recall with rg over the vault (rg -i <topic> {root}) and read matching notes.
 - Store decisions and root causes (with their fix) as short notes in memory/.
@@ -76,12 +77,36 @@ def save_state(session: str, state: dict) -> None:
         raise
 
 
+def _kill_group(proc: subprocess.Popen) -> None:
+    """TERM the whole process group (so notes-sync's EXIT trap frees its lock), then KILL what is left."""
+    for sig, grace in ((signal.SIGTERM, 3), (signal.SIGKILL, 1)):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:
+            return
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            continue
+        if sig == signal.SIGTERM:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # children that outlived the leader
+            except OSError:
+                pass
+        return
+
+
 def run_quiet(cmd: list, timeout: int) -> None:
+    """Run cmd in its own session; on timeout kill the whole group, not just the leader."""
     try:
-        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception:
-        pass
+        return
+    try:
+        proc.wait(timeout=timeout)
+    except BaseException:
+        _kill_group(proc)
 
 
 def session_start_text() -> str:
@@ -98,12 +123,13 @@ def session_start_text() -> str:
     except Exception:
         pass
     parts.append(RULES.format(root=root))
-    try:
-        notice = (root / ".sync-notice").read_text(encoding="utf-8").strip()
-        if notice:
-            parts.append(notice)
-    except Exception:
-        pass
+    for notice_path in (root / ".sync-notice", root / ".git" / "notes-sync.secret-notice"):
+        try:
+            notice = notice_path.read_text(encoding="utf-8").strip()
+            if notice:
+                parts.append(notice)
+        except Exception:
+            pass
     return "\n\n".join(parts)
 
 

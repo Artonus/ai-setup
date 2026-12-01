@@ -50,6 +50,9 @@ new_env() {
   export HOME="$T/my home"
   mkdir -p "$HOME"
   unset XDG_CONFIG_HOME XDG_STATE_HOME AI_SETUP_OVERLAY
+  # Set by the notes tests (nh_setup, ns_git_env); run.sh runs every test in one shell.
+  unset NOTES_DIR NOTES_SYNC_BIN NOTES_INDEX_BIN GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM \
+    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   REPO="$T/ai setup"
   mkdir -p "$REPO"
   cp -R "$ROOT/install.sh" "$ROOT/shared" "$ROOT/claude" "$ROOT/opencode" "$ROOT/kilo" "$ROOT/tools" "$REPO/"

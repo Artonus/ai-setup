@@ -4,8 +4,14 @@
 #   notes-sync [--root DIR] [--pull-only]
 #
 # Root defaults to $NOTES_DIR or ~/Notes. work/ must be git-ignored; it is never committed or pushed.
+# INDEX.md (generated, lists work/ notes) is kept out through .git/info/exclude and never committed.
 # Exit codes: 0 done or nothing to do, 1 secret found (nothing committed), 2 conflict (aborted,
-# <root>/.sync-notice written), 3 unsafe setup (work/ not ignored).
+# <root>/.sync-notice written), 3 unsafe setup (work/ not ignored, work/ or INDEX.md tracked or staged).
+#
+# Secret scan: on a hit nothing is committed and .git/notes-sync.secret-notice names file:line (never
+# the value); notes-hook shows it at session start. It is removed after the next clean full run.
+# False positives: list the vault-relative path, one per line, in .git/info/notes-sync-allow; the
+# whole file is then skipped by the scan. It lives inside .git so agents cannot edit it.
 set -u
 
 root="${NOTES_DIR:-$HOME/Notes}"
@@ -35,11 +41,17 @@ if [ -n "$(g ls-files -- work/ | head -n 1)" ]; then
   echo "notes-sync: refusing to run, files under work/ are tracked in $root" >&2
   exit 3
 fi
+if [ -n "$(g ls-files -- INDEX.md | head -n 1)" ]; then
+  echo "notes-sync: refusing to run, INDEX.md is tracked in $root (it lists work/ notes); git rm --cached INDEX.md" >&2
+  exit 3
+fi
 
-# Keep the notice file out of commits.
+# Keep the notice file and the generated index out of commits.
 exclude="$root/.git/info/exclude"
 mkdir -p "$root/.git/info"
-grep -qxF '.sync-notice' "$exclude" 2> /dev/null || printf '.sync-notice\n' >> "$exclude"
+for pat in .sync-notice /INDEX.md; do
+  grep -qxF "$pat" "$exclude" 2> /dev/null || printf '%s\n' "$pat" >> "$exclude"
+done
 
 # Lock: a directory, stale after 300 s.
 lock="$root/.git/notes-sync.lock"
@@ -113,6 +125,13 @@ fi
 [ "$pull_only" -eq 1 ] && exit 0
 
 g add -A
+# Last line of defence for work/ and INDEX.md: a negation rule in .gitignore or a case variant
+# (Work/ on a case-insensitive filesystem) gets past the check above.
+if g diff --cached --name-only --no-renames | grep -qiE '^(work/|index\.md$)'; then
+  g reset -q
+  echo "notes-sync: refusing to commit, work/ or INDEX.md is staged in $root (check .gitignore)" >&2
+  exit 3
+fi
 if g diff --cached --quiet; then
   staged=0
 else
@@ -120,10 +139,14 @@ else
 fi
 
 # Secret scan on the staged diff; prints file:line only.
+secretnotice="$gitdir/notes-sync.secret-notice"
+allow="$gitdir/info/notes-sync-allow"
 if [ "$staged" -eq 1 ]; then
   found=0
+  hits=""
   shopt -s nocasematch
   while IFS=$'\t' read -r f n content; do
+    [ -f "$allow" ] && grep -qxF -- "$f" "$allow" && continue
     hit=0
     if [[ $content =~ -----BEGIN[[:space:]A-Z]*PRIVATE[[:space:]]KEY----- ]]; then hit=1
     elif [[ $content =~ AKIA[0-9A-Z]{16} ]]; then hit=1
@@ -132,9 +155,10 @@ if [ "$staged" -eq 1 ]; then
     fi
     if [ "$hit" -eq 1 ]; then
       echo "notes-sync: possible secret at $f:$n" >&2
+      hits="$hits$f:$n"$'\n'
       found=1
     fi
-  done < <(g diff --cached -U0 --no-color | awk '
+  done < <(g diff --cached -U0 --no-color --text --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ | awk '
     /^diff --git / { hdr = 1; next }
     hdr && /^\+\+\+ / { f = substr($0, 7); sub(/\t.*$/, "", f); next }
     /^@@ / { hdr = 0; s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
@@ -142,8 +166,17 @@ if [ "$staged" -eq 1 ]; then
   shopt -u nocasematch
   if [ "$found" -eq 1 ]; then
     g reset -q
+    {
+      printf 'notes-sync: sync is stopped, possible secrets found (%s) at:\n' "$(date +%F)"
+      printf '%s' "$hits"
+      printf 'Remove them from the vault. For a false positive, add the file path (one per line,\n'
+      printf 'relative to %s) to %s; the scan then skips that file.\n' "$root" "$allow"
+    } > "$secretnotice"
     exit 1
   fi
+fi
+rm -f "$secretnotice"
+if [ "$staged" -eq 1 ]; then
   g commit -q -m sync || exit 0
 fi
 

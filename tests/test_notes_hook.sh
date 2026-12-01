@@ -53,7 +53,7 @@ test_notes_hook_stop_nudges_once_when_files_edited_and_nothing_stored() {
   local first second
   first="$(nh before-stop --session s1)"
   second="$(nh before-stop --session s1)"
-  assert_eq '{"decision":"block","reason":"Store what is worth keeping in memory/, or say there is nothing."}' "$first" "first call nudges"
+  assert_eq '{"decision":"block","reason":"Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."}' "$first" "first call nudges"
   assert_eq "" "$second" "second call is silent"
 }
 
@@ -140,4 +140,50 @@ test_notes_hook_fail_open_on_garbage_stdin() {
   done
   rc=0; nh bogus-subcommand > /dev/null 2>&1 || rc=$?
   assert_eq 0 "$rc" "unknown subcommand exits 0"
+}
+
+test_notes_hook_session_start_prints_secret_notice() {
+  nh_setup
+  mkdir -p "$NOTES_DIR/.git"
+  printf 'notes-sync: possible secret at k8s.md:3\n' > "$NOTES_DIR/.git/notes-sync.secret-notice"
+  assert_contains "$(nh session-start)" "possible secret at k8s.md:3" "secret notice is printed"
+}
+
+test_notes_hook_timeout_kills_whole_group_and_frees_lock() {
+  nh_setup
+  mkdir -p "$NOTES_DIR/.git"
+  cat > "$T/hang-stub" <<STUB
+#!/usr/bin/env bash
+echo \$\$ > "$T/hang.pid"
+mkdir "$NOTES_DIR/.git/notes-sync.lock" || exit 0
+trap 'rmdir "$NOTES_DIR/.git/notes-sync.lock" 2> /dev/null' EXIT
+out="\$(sh -c 'echo \$\$ > "\$1"; exec sleep 37' _ "$T/sleep.pid")"
+STUB
+  chmod +x "$T/hang-stub"
+  python3 -c 'import sys, importlib.machinery as m; h = m.SourceFileLoader("nh", sys.argv[1]).load_module(); h.run_quiet([sys.argv[2]], 1)' \
+    "$ROOT/tools/bin/notes-hook" "$T/hang-stub"
+  local p s i
+  p="$(cat "$T/hang.pid" 2> /dev/null)"; s="$(cat "$T/sleep.pid" 2> /dev/null)"
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$p" 2> /dev/null || kill -0 "$s" 2> /dev/null || [ -d "$NOTES_DIR/.git/notes-sync.lock" ] || break
+    sleep 0.3
+  done
+  [ -n "$p" ] && [ -n "$s" ] && ok || fail "stub did not record its pids"
+  if kill -0 "$p" 2> /dev/null || kill -0 "$s" 2> /dev/null; then
+    fail "a process of the sync group survived"; kill -9 "$p" "$s" 2> /dev/null
+  else ok; fi
+  assert_missing "$NOTES_DIR/.git/notes-sync.lock"
+}
+
+test_notes_hook_new_env_clears_vault_and_git_variables() {
+  local outer="$T" v leaked=""
+  export NOTES_DIR=x NOTES_SYNC_BIN=x NOTES_INDEX_BIN=x GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t
+  new_env
+  rm -rf "$T"; T="$outer"
+  for v in NOTES_DIR NOTES_SYNC_BIN NOTES_INDEX_BIN GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM \
+    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
+    [ -n "${!v+x}" ] && leaked="$leaked $v"
+  done
+  assert_eq "" "$leaked" "new_env leaves no test variable set"
 }

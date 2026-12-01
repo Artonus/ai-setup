@@ -232,3 +232,104 @@ test_notes_sync_blocks_secret_on_line_starting_with_plus_plus() {
   assert_eq 1 "$rc" "exit code"
   assert_eq 0 "$(ns_remote_count)" "nothing pushed"
 }
+
+test_notes_sync_keeps_index_md_out_of_commits() {
+  ns_setup
+  printf -- '- work/Meetings/x.md — private meeting\n' > "$T/a/INDEX.md"
+  printf 'public\n' > "$T/a/pub.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "exit code"
+  grep -qxF '/INDEX.md' "$T/a/.git/info/exclude" && ok || fail "/INDEX.md not in .git/info/exclude"
+  local files
+  files="$(git -C "$T/remote.git" ls-tree -r --name-only main)"
+  assert_contains "$files" "pub.md" "public note is pushed"
+  case $files in *INDEX.md*) fail "INDEX.md reached the remote" ;; *) ok ;; esac
+}
+
+test_notes_sync_refuses_when_index_md_is_tracked() {
+  ns_setup
+  printf 'v1\n' > "$T/a/INDEX.md"
+  git -C "$T/a" add -f INDEX.md
+  git -C "$T/a" commit -q -m track
+  printf -- '- work/memory/x.md — work fact\n' > "$T/a/INDEX.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 3 "$rc" "exit code"
+  assert_eq 0 "$(ns_remote_count)" "no sync commit pushed"
+}
+
+test_notes_sync_refuses_work_file_unignored_by_negation() {
+  ns_setup
+  printf 'work/*\n!work/foo.md\n' > "$T/a/.gitignore"
+  mkdir -p "$T/a/work"
+  printf 'private\n' > "$T/a/work/foo.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 3 "$rc" "exit code"
+  assert_eq "" "$(git -C "$T/a" diff --cached --name-only)" "index is unstaged"
+  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+  case $(git -C "$T/remote.git" ls-tree -r --name-only main) in *work*) fail "work/ reached the remote" ;; *) ok ;; esac
+}
+
+test_notes_sync_refuses_case_variant_of_work() {
+  ns_setup
+  mkdir -p "$T/a/Work"
+  printf 'private\n' > "$T/a/Work/bar.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  case $(git -C "$T/remote.git" ls-tree -r --name-only main) in *[Ww]ork/*) fail "Work/ reached the remote" ;; *) ok ;; esac
+}
+
+test_notes_sync_scans_file_with_nul_byte() {
+  ns_setup
+  printf 'abc\000def\ntoken = abcdefgh12345678\n' > "$T/a/bin.md"
+  local out rc=0
+  out="$(ns --root "$T/a" 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "exit code"
+  assert_contains "$out" "bin.md:2" "file and line are named"
+  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+}
+
+test_notes_sync_scan_ignores_diff_attributes_and_noprefix() {
+  ns_setup
+  printf '* -diff\n' > "$T/a/.gitattributes"
+  git -C "$T/a" config diff.noprefix true
+  printf 'fine\ntoken = abcdefgh12345678\n' > "$T/a/creds.md"
+  local out rc=0
+  out="$(ns --root "$T/a" 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "exit code"
+  assert_contains "$out" "creds.md:2" "file and line are named"
+  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+}
+
+test_notes_sync_secret_hit_leaves_lasting_notice_without_value() {
+  ns_setup
+  printf 'fine\ntoken = abcdefgh12345678\n' > "$T/a/creds.md"
+  ns --root "$T/a" > /dev/null 2>&1
+  local n="$T/a/.git/notes-sync.secret-notice"
+  [ -f "$n" ] && ok || fail "secret notice missing"
+  assert_contains "$(cat "$n" 2> /dev/null)" "creds.md:2" "notice names file:line"
+  assert_contains "$(cat "$n" 2> /dev/null)" "notes-sync-allow" "notice explains the allow list"
+  case $(cat "$n" 2> /dev/null) in *abcdefgh12345678*) fail "notice leaks the secret value" ;; *) ok ;; esac
+  ns --root "$T/a" --pull-only > /dev/null 2>&1
+  [ -f "$n" ] && ok || fail "pull-only run deleted the secret notice"
+}
+
+test_notes_sync_allow_list_skips_listed_paths_only() {
+  ns_setup
+  printf 'secretName: my-app-secret-value\n' > "$T/a/k8s.md"
+  printf 'token = abcdefgh12345678\n' > "$T/a/other.md"
+  printf '# false positives\nk8s.md\n' > "$T/a/.git/info/notes-sync-allow"
+  local out rc=0
+  out="$(ns --root "$T/a" 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "unlisted path still blocks"
+  assert_contains "$out" "other.md:1" "unlisted hit named"
+  case $out in *k8s.md*) fail "listed path was reported" ;; *) ok ;; esac
+  rm "$T/a/other.md"
+  rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "listed path does not block"
+  assert_eq 1 "$(ns_remote_count)" "synced"
+  assert_missing "$T/a/.git/notes-sync.secret-notice"
+}
