@@ -322,11 +322,14 @@ def _is_secret(path: str, policy: dict, ctx: Ctx) -> bool:
 def _write_allowed(path: str, policy: dict, ctx: Ctx) -> bool:
     """True when the path is lexically and really under a writeAllowed root and not under a
     writeAllowedExcept path. A root that resolves outside its own parent widens nothing."""
-    if _in_any(path, policy.get("writeAllowedExcept", []), ctx):
+    # Case-insensitive: the default macOS filesystem folds letter case, so .GIT is .git.
+    excepts = [r.casefold() for p in policy.get("writeAllowedExcept", []) for r in _forms(_lex(_expand_home(p, ctx)))]
+    if any(_under(f.casefold(), r) for f in _forms(path) for r in excepts):
         return False
     for pat in policy.get("writeAllowed", []):
         root = _lex(_expand_home(pat, ctx))
-        if not _under(_real(root), _real(os.path.dirname(root))):
+        real_parent = _real(os.path.dirname(root))
+        if _real(root) == real_parent or not _under(_real(root), real_parent):
             continue
         if _under(_lex(path), root) and _under(_real(path), _real(root)):
             return True

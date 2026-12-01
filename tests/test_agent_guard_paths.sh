@@ -188,8 +188,28 @@ test_agent_guard_paths_vault_exclusions_and_lookalikes_ask() {
   local T="$AG_T" f
   mkdir -p "$T/home/Notes/memory" "$T/home/Notes/.git/hooks" "$T/home/Notes2" "$T/home/NotesX"
   for f in '~/Notes/.git/hooks/post-commit' '~/Notes/.git/config' '~/Notes/.obsidian/plugins/x/main.js' \
-           '~/Notes/memory/../.git/config' '~/Notes2/x.md' '~/NotesX/y.md' '~/Notes/../foo.txt'; do
+           '~/Notes/memory/../.git/config' '~/Notes/.GIT/config' '~/Notes/.Git/hooks/post-commit' '~/Notes/.Obsidian/x' '~/Notes/.OBSIDIAN/plugins/x/main.js' '~/Notes2/x.md' '~/NotesX/y.md' '~/Notes/../foo.txt'; do
     assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault write asks: $f"
+  done
+  rm -rf "$T"
+}
+
+test_agent_guard_paths_casefold_exclusion_does_not_overmatch() {
+  ag_path_setup
+  local T="$AG_T" f
+  mkdir -p "$T/home/Notes"
+  for f in '~/Notes/.gitignore-notes/x.md' '~/Notes/gitnotes/x.md' '~/Notes/obsidian-notes/x.md'; do
+    assert_eq none "$(ag_ppath Write "$f" | cut -f1)" "lookalike still allowed: $f"
+  done
+  rm -rf "$T"
+}
+
+test_agent_guard_paths_vault_root_symlinked_to_home_does_not_widen() {
+  ag_path_setup
+  local T="$AG_T" f
+  ln -s "$T/home" "$T/home/Notes"
+  for f in '~/Notes/bin/agent-guard' '~/Notes/Library/LaunchAgents/x.plist' '~/Notes/x.md'; do
+    assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault root -> HOME asks: $f"
   done
   rm -rf "$T"
 }
