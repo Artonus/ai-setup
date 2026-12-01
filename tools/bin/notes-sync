@@ -30,6 +30,12 @@ if ! g check-ignore -q work/x; then
   exit 3
 fi
 
+# Tracked files are not covered by gitignore: they would still be staged and pushed.
+if [ -n "$(g ls-files -- work/ | head -n 1)" ]; then
+  echo "notes-sync: refusing to run, files under work/ are tracked in $root" >&2
+  exit 3
+fi
+
 # Keep the notice file out of commits.
 exclude="$root/.git/info/exclude"
 mkdir -p "$root/.git/info"
@@ -48,13 +54,38 @@ fi
 trap 'rmdir "$lock" 2> /dev/null' EXIT
 
 remote="$(g remote | head -n 1)"
+
+gitdir="$(g rev-parse --git-dir)"
+case $gitdir in /*) ;; *) gitdir="$root/$gitdir" ;; esac
+stashmark="$gitdir/notes-sync.stash"
+
+# A stash left by an earlier conflict still holds the user's edit: keep the notice, do nothing.
+if [ -f "$stashmark" ]; then
+  if g stash list --format=%H | grep -qxF "$(cat "$stashmark")"; then
+    echo "notes-sync: an earlier conflict left your edit in git stash; resolve it first (see .sync-notice)" >&2
+    exit 2
+  fi
+  rm -f "$stashmark"
+fi
+
+# Never touch an operation the user has in progress.
+busy=""
+for m in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+  [ -e "$gitdir/$m" ] && busy="$m"
+done
+[ -n "$(g diff --name-only --diff-filter=U | head -n 1)" ] && busy="unmerged files"
+g symbolic-ref -q HEAD > /dev/null 2>&1 || busy="detached HEAD"
+if [ -n "$busy" ]; then
+  printf 'notes-sync: skipped, a git operation is in progress in %s (%s). Finish it by hand.\n' "$root" "$busy" > "$root/.sync-notice"
+  echo "notes-sync: git operation in progress ($busy), nothing touched" >&2
+  exit 2
+fi
 rm -f "$root/.sync-notice"
+stash_before="$(g stash list | wc -l | tr -d ' ')"
 
 # Pull
 if [ -n "$remote" ] && g rev-parse --abbrev-ref '@{u}' > /dev/null 2>&1; then
   if ! pull_out="$(g pull --rebase --autostash -q 2>&1)"; then
-    gitdir="$(g rev-parse --git-dir)"
-    case $gitdir in /*) ;; *) gitdir="$root/$gitdir" ;; esac
     if [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ]; then
       g rebase --abort > /dev/null 2>&1
       printf 'notes-sync: rebase conflict on %s; aborted, local files untouched. Resolve by hand.\n' "$(date +%F)" > "$root/.sync-notice"
@@ -65,11 +96,17 @@ if [ -n "$remote" ] && g rev-parse --abbrev-ref '@{u}' > /dev/null 2>&1; then
   fi
 fi
 
-if [ -n "$(g diff --name-only --diff-filter=U)" ]; then
-  # Autostash could not be re-applied: the edit stays in the stash, the tree goes back to HEAD.
-  g reset -q --hard HEAD
-  printf 'notes-sync: local edits conflict with remote changes; they are kept in `git stash` in %s.\n' "$root" > "$root/.sync-notice"
-  echo "notes-sync: conflict, local edits kept in git stash" >&2
+if [ -n "$(g diff --name-only --diff-filter=U | head -n 1)" ]; then
+  # Autostash could not be re-applied. Reset only when this run's pull created that stash.
+  if [ "$(g stash list | wc -l | tr -d ' ')" -gt "$stash_before" ]; then
+    g rev-parse 'stash@{0}' > "$stashmark"
+    g reset -q --hard HEAD
+    printf 'notes-sync: local edits conflict with remote changes; they are kept in `git stash` in %s.\n' "$root" > "$root/.sync-notice"
+    echo "notes-sync: conflict, local edits kept in git stash" >&2
+  else
+    printf 'notes-sync: unmerged files in %s; nothing touched.\n' "$root" > "$root/.sync-notice"
+    echo "notes-sync: unmerged files, nothing touched" >&2
+  fi
   exit 2
 fi
 
@@ -98,9 +135,10 @@ if [ "$staged" -eq 1 ]; then
       found=1
     fi
   done < <(g diff --cached -U0 --no-color | awk '
-    /^\+\+\+ / { f = substr($0, 7); sub(/\t.*$/, "", f); next }
-    /^@@ / { s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
-    /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }')
+    /^diff --git / { hdr = 1; next }
+    hdr && /^\+\+\+ / { f = substr($0, 7); sub(/\t.*$/, "", f); next }
+    /^@@ / { hdr = 0; s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
+    !hdr && /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }')
   shopt -u nocasematch
   if [ "$found" -eq 1 ]; then
     g reset -q

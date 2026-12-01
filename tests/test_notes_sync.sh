@@ -163,3 +163,72 @@ test_notes_sync_stale_lock_is_ignored_fresh_lock_skips() {
   assert_eq 1 "$(ns_remote_count)" "stale lock: work done"
   [ -d "$T/a/.git/notes-sync.lock" ] && fail "lock left behind" || ok
 }
+
+# ns_diverge: a pushes a change to shared.md; b has a conflicting local commit (not yet synced).
+ns_diverge() {
+  ns_setup
+  printf 'line one\nremote change\n' > "$T/a/shared.md"
+  ns --root "$T/a" > /dev/null 2>&1
+  printf 'line one\nlocal change\n' > "$T/b/shared.md"
+  git -C "$T/b" add -A
+  git -C "$T/b" commit -q -m local
+}
+
+test_notes_sync_leaves_unfinished_manual_merge_alone() {
+  ns_diverge
+  git -C "$T/b" pull -q --no-rebase > /dev/null 2>&1
+  printf 'line one\nmy resolution\n' > "$T/b/shared.md"
+  local rc=0
+  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
+  assert_eq 2 "$rc" "exit code"
+  [ -f "$T/b/.git/MERGE_HEAD" ] && ok || fail "MERGE_HEAD was removed"
+  assert_contains "$(cat "$T/b/shared.md")" "my resolution" "resolution intact"
+  [ -f "$T/b/.sync-notice" ] && ok || fail ".sync-notice missing"
+  assert_eq 1 "$(ns_remote_count)" "nothing pushed beyond a's sync"
+}
+
+test_notes_sync_leaves_manual_rebase_alone() {
+  ns_diverge
+  git -C "$T/b" pull -q --rebase > /dev/null 2>&1
+  local before rc=0
+  before="$(git -C "$T/b" rev-parse HEAD)"
+  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
+  assert_eq 2 "$rc" "exit code"
+  { [ -d "$T/b/.git/rebase-merge" ] || [ -d "$T/b/.git/rebase-apply" ]; } && ok || fail "manual rebase was aborted"
+  assert_eq "$before" "$(git -C "$T/b" rev-parse HEAD)" "no commit made during the rebase"
+}
+
+test_notes_sync_second_run_keeps_stash_and_notice() {
+  ns_setup
+  printf 'line one\nremote change\n' > "$T/a/shared.md"
+  ns --root "$T/a" > /dev/null 2>&1
+  printf 'line one\nlocal change\n' > "$T/b/shared.md"
+  ns --root "$T/b" > /dev/null 2>&1
+  local rc=0
+  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
+  assert_eq 2 "$rc" "second run exit code"
+  [ -f "$T/b/.sync-notice" ] && ok || fail "notice was deleted while the stash exists"
+  assert_contains "$(git -C "$T/b" stash show -p 2> /dev/null)" "local change" "edit still in the stash"
+}
+
+test_notes_sync_refuses_when_work_files_are_tracked() {
+  ns_setup
+  mkdir -p "$T/a/work"
+  printf 'v1\n' > "$T/a/work/w.md"
+  git -C "$T/a" add -f work/w.md
+  git -C "$T/a" commit -q -m track
+  printf 'v2 secret-ish\n' > "$T/a/work/w.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 3 "$rc" "exit code"
+  assert_eq 0 "$(ns_remote_count)" "no sync commit pushed"
+}
+
+test_notes_sync_blocks_secret_on_line_starting_with_plus_plus() {
+  ns_setup
+  printf '++ token = abcdefgh12345678\n' > "$T/a/odd.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 1 "$rc" "exit code"
+  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+}
