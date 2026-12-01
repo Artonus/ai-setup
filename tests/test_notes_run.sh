@@ -136,14 +136,19 @@ EOS
 test_notes_run_agent_gets_vault_access_in_default_command() {
   _n_setup
   mkdir -p "$T/fakebin"
-  printf '#!/usr/bin/env bash\necho "$*" > "%s"\necho "NOTE_TITLE: t"\n' "$T/claude.args" > "$T/fakebin/claude"
+  printf '#!/usr/bin/env bash\npwd -P > "%s"\nfor a in "$@"; do printf "%%s\\n" "$a"; done > "%s"\necho "NOTE_TITLE: t"\n' "$T/claude.pwd" "$T/claude.args" > "$T/fakebin/claude"
   chmod +x "$T/fakebin/claude"
   N_OUT="$(PATH="$T/fakebin:$PATH" MEETING_NOTES_DIR="$N_DIR" MEETING_NOTES_TIMEOUT=20 TMPDIR="$T" \
     NOTES_DIR="$N_VAULT" "$_n_RUN" "$N_TR" 2>&1)"; N_RC=$?
   assert_eq 0 "$N_RC" "default command runs"
-  assert_contains "$(cat "$T/claude.args")" "--add-dir $N_VAULT" "vault added as directory"
-  assert_contains "$(cat "$T/claude.args")" "--allowedTools" "file tools allowed"
-  case "$(cat "$T/claude.args")" in *bypass*|*dangerously*) fail "no bypass mode" ;; *) ok ;; esac
+  local args vault; args="$(cat "$T/claude.args")"; vault="$(cd "$N_VAULT" && pwd -P)"
+  assert_eq "$vault" "$(cat "$T/claude.pwd")" "claude starts in the vault root"
+  assert_contains "$args" "$vault" "vault added as directory"
+  assert_contains "$args" "Write(/$vault/work/Meetings/**)" "Write scoped to work/Meetings"
+  assert_contains "$args" "Edit(/$vault/work/Meetings/**)" "Edit scoped to work/Meetings"
+  case "$args" in *$'\nWrite\n'*|*$'\nEdit\n'*) fail "Write/Edit must not be unscoped" ;; *) ok ;; esac
+  assert_contains "$args" "Read" "read allowed"
+  case "$args" in *bypass*|*dangerously*|*Bash*) fail "no bypass mode and no Bash" ;; *) ok ;; esac
 }
 
 test_notes_run_skips_transcript_already_in_vault() {
@@ -160,7 +165,7 @@ EOS
   assert_contains "$(cat "$T/prompt")" "transcript: meeting-2026-01-01-1000.txt" "prompt carries the transcript: check"
   assert_contains "$(cat "$T/prompt")" "already" "prompt covers already-processed transcripts"
   assert_contains "$(cat "$T/prompt")" "no pair" "prompt: no NOTE lines when skipped"
-  assert_contains "$(cat "$ROOT/shared/agents/meeting-notes.md")" 'transcript: <filename>' "agent checks the transcript field"
+  assert_contains "$(cat "$ROOT/shared/agents/meeting-notes.md")" 'Grep tool with a literal (fixed-string) match for `transcript: <filename>`' "agent uses a literal Grep match"
   # the runner reports a skipped transcript without a NOTE_PATH line and does not fail
   assert_eq 0 "$N_RC" "skip run succeeds"
   grep -q '^NOTE_PATH:' "$N_DIR/meeting-2026-01-01-1000.report.md" && fail "skipped transcript must have no NOTE_PATH" || ok

@@ -24,8 +24,11 @@ set -u
 # meeting-notes agent" in the prompt), whether `--add-dir` plus `--allowedTools` is
 # enough for the file tools to work without a prompt, and `-p` output
 # format. Change only this line, or set MEETING_NOTES_CMD (e.g. in the EnvironmentFile).
-# The vault and the transcript folder are added as directories; only the file tools are allowed.
-DEFAULT_CMD='claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Write Edit Glob Grep'
+# Starts in the vault root. The vault and the transcript folder are added as directories;
+# Read, Glob and Grep are allowed, Write and Edit only under work/Meetings (rule path syntax
+# `//abs/path` = absolute, per the Claude Code permissions docs). No Bash, no bypass mode.
+# The transcript folder gets no write rule, so a headless write there is denied.
+DEFAULT_CMD='cd "$NOTES_DIR" && claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Glob Grep "Write(/$NOTES_DIR/work/Meetings/**)" "Edit(/$NOTES_DIR/work/Meetings/**)"'
 # --------------------------------------------------------------------------------------
 
 PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: write the meeting note as a Markdown file in %s/work/Meetings. First check whether a note there already has the frontmatter line "transcript: %s"; if so, the transcript is already processed: write no note, say so in the report and output no pair of NOTE lines. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_PATH: <absolute path of the note file>".'

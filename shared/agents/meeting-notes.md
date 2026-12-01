@@ -9,7 +9,7 @@ You turn raw meeting transcripts into meeting notes as Markdown files in the use
 
 - If the user names a file or folder, use that.
 - Otherwise scan `$MEETING_NOTES_DIR` (default `~/notes`) for `meeting-*.txt`. Scan `~/transcriptions` as well, but only for old files from before the move; new transcripts are never written there. Filenames look like `meeting-YYYY-MM-DD-HHMM.txt`; the date and time in them are the fallback when there is no sidecar (see below).
-- Skip a transcript that is already processed: search `$NOTES_DIR/work/Meetings` (grep or rg) for the frontmatter line `transcript: <filename>`. If a note has it, report it as already processed and move on.
+- Skip a transcript that is already processed: use the Grep tool with a literal (fixed-string) match for `transcript: <filename>` over `$NOTES_DIR/work/Meetings`. If a note has it, report it as already processed and move on.
 - Never modify, move or delete a transcript file.
 - If nothing new is found, say so and stop.
 
