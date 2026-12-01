@@ -41,13 +41,16 @@ test_notes_index_respects_max_lines() {
 
 test_notes_index_survives_malformed_input() {
   local v="$T/vault" rc=0
-  mkdir -p "$v/Zettlekasten" "$v/Programming Languages"
+  mkdir -p "$v/Zettlekasten"
+  ni_note "$v/Programming Languages/c sharp.md" "Spaced path"
   : > "$v/empty.md"
   printf -- '---\ndescription: never closed\n' > "$v/broken.md"
   ni_note "$v/Zettlekasten/Żółć notatka.md" "Polish name"
   ni --root "$v" > /dev/null 2>&1 || rc=$?
   assert_eq "0" "$rc" "exit code"
-  assert_contains "$(cat "$v/INDEX.md")" "Żółć notatka.md" "unicode path listed"
+  assert_contains "$(cat "$v/INDEX.md")" "- Zettlekasten/Żółć notatka.md — Polish name" "unicode path listed"
+  assert_contains "$(cat "$v/INDEX.md")" "- Programming Languages/c sharp.md — Spaced path" "path with spaces listed"
+  assert_contains "$(cat "$v/INDEX.md")" "- (root)/ — 2 notes without description (search with rg)" "empty and broken notes are summed"
 }
 
 test_notes_index_work_only_when_present() {
@@ -68,5 +71,17 @@ test_notes_index_skips_itself_and_dot_directories() {
   ni --root "$v" > /dev/null
   ni --root "$v" > /dev/null
   out="$(cat "$v/INDEX.md")"
-  case "$out" in *Hidden*|*Tpl*|*INDEX.md*) fail "skipped entries leaked: $out" ;; *) ok ;; esac
+  assert_eq "1" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "exactly one line: no INDEX.md summary, hidden or Templates notes"
+  assert_contains "$out" "- Ideas/a.md — A" "real note listed"
+}
+
+test_notes_index_summarises_undescribed_notes_singular_and_plural() {
+  local v="$T/vault" out
+  mkdir -p "$v/One" "$v/Two"
+  printf 'plain\n' > "$v/One/a.md"
+  printf 'plain\n' > "$v/Two/a.md"; printf 'plain\n' > "$v/Two/b.md"
+  ni --root "$v" > /dev/null
+  out="$(cat "$v/INDEX.md")"
+  assert_contains "$out" "- One/ — 1 note without description (search with rg)" "singular"
+  assert_contains "$out" "- Two/ — 2 notes without description (search with rg)" "plural"
 }
