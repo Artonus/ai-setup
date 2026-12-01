@@ -28,6 +28,11 @@ set -u
 # Read, Glob and Grep are allowed, Write and Edit only under work/Meetings (rule path syntax
 # `//abs/path` = absolute, per the Claude Code permissions docs). No Bash, no bypass mode.
 # The transcript folder gets no write rule, so a headless write there is denied.
+# Also verify: `--allowedTools` only ADDS allow rules. The user's settings use defaultMode
+# "auto" and the vault is the project dir, so other writes may still be auto-approved. Check
+# with a real run whether an explicit restrictive mode (`--permission-mode dontAsk`, or deny
+# rules for Write/Edit outside //$NOTES_DIR/work/Meetings/**) is needed, so a prompt-injected
+# transcript cannot write into memory/ or the transcript folder.
 DEFAULT_CMD='cd "$NOTES_DIR" && claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Glob Grep "Write(/$NOTES_DIR/work/Meetings/**)" "Edit(/$NOTES_DIR/work/Meetings/**)"'
 # --------------------------------------------------------------------------------------
 

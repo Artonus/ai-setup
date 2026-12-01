@@ -9,7 +9,7 @@ Agent memory and the user's notes are Markdown files in one vault, `~/Notes` (ov
 
 ## Layout
 
-- `INDEX.md`: generated list of every file with its description and tags. Git-ignored. Never edit it.
+- `INDEX.md`: generated index, capped at about 100 lines. It lists files that have a description (with their tags); files without one are only counted per folder. Git-ignored. Never edit it.
 - `memory/`: facts for agents. Short, dated, one fact per file.
 - `work/`: work notes and work memory. Git-ignored, exists only on the work laptop. Same shape inside: `work/memory/` and topic folders.
 - Topic folders (existing): the user's personal notes.
@@ -41,13 +41,13 @@ At session start the hook injects the index and these rules. Do not ask the user
 - Reuse existing tags from the index. The vocabulary is fixed: add a new tag only when none fits.
 - Never store secrets, tokens or credentials.
 - Never delete or move a note without the user's confirmation.
-- Do not commit or push in the vault. `notes-sync` pulls, scans for secrets, commits as `sync` and pushes after each write.
+- Do not commit or push in the vault. `notes-sync` pulls, scans for secrets, commits as `sync` and pushes after a write, at most once a minute.
 - Skip trivia, temporary debugging output and anything already stored.
 
-When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited and nothing was stored.
+When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited and nothing was stored: "Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."
 
 ## Tools
 
 - `notes-index` rebuilds `INDEX.md` (about 100 lines).
-- `notes-sync` pulls, scans, commits and pushes. `work/` is never committed.
+- `notes-sync` pulls, scans, commits and pushes. `work/` and `INDEX.md` are never committed. A secret hit stops the sync until it is fixed; the session-start context then shows the file and line. Tell the user; never add entries to `.git/info/notes-sync-allow` yourself.
 - `notes-hook` runs both from the session-start, after-write and before-stop hooks.
