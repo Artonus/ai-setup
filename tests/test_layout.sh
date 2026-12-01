@@ -275,7 +275,7 @@ test_layout_meeting_notes_agent_describes_sidecar_labels_and_report() {
   assert_contains "$c" "MEETING_NOTES_DIR" "agent scans the K2 notes directory"
   assert_contains "$c" "Remote N" "agent describes Remote N speaker labels"
   assert_contains "$c" "NOTE_TITLE:" "report ends with a NOTE_TITLE line"
-  assert_contains "$c" "NOTE_ID:" "report ends with a NOTE_ID line"
+  assert_contains "$c" "NOTE_PATH:" "report ends with a NOTE_PATH line"
   assert_contains "$c" "Proposed Todoist tasks" "report keeps the Proposed Todoist tasks section"
 }
 

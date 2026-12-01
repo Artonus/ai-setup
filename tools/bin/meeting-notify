@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # meeting-notify <report.md>: desktop notification "Notatka gotowa" after meeting-notes-run.
 #
-# Reads the last NOTE_TITLE: and NOTE_ID: lines of the report (contract K6) and builds the
-# link ${TRILIUM_URL}/#root/<NOTE_ID> (TRILIUM_URL = the Trilium web UI address, NOT
-# TRILIUM_MCP_URL; the /#root/<id> form is not verified on the real server). Without
-# TRILIUM_URL or NOTE_ID the notification has no link. No notify-send (macOS) = silent skip.
-# When notify-send supports --action, a "open" button runs xdg-open in the background,
+# Reads the last NOTE_TITLE: and NOTE_PATH: lines of the report (contract K6). The body names
+# the note's file; the "open" action opens that file with xdg-open. Without NOTE_PATH the
+# notification has the title only. No notify-send (macOS) = silent skip.
+# When notify-send supports --action, an "open" button runs xdg-open in the background,
 # with a time limit (MEETING_NOTIFY_WAIT, default 60 s), so the caller is never blocked.
 # Under systemd --user, notify-send needs DBUS_SESSION_BUS_ADDRESS; verify on Ubuntu.
 # MEETING_NOTIFY_SYNC=1 waits for that background part (for tests). Always exits 0.
@@ -16,16 +15,14 @@ command -v notify-send >/dev/null 2>&1 || exit 0
 
 last() { grep "^$1:" "$report" | tail -n 1 | sed -e "s/^$1:[[:space:]]*//" -e 's/[[:space:]]*$//'; }
 title="$(last NOTE_TITLE)"
-id="$(last NOTE_ID)"
+path="$(last NOTE_PATH)"
 [ -n "$title" ] || title="$(basename "$report" .report.md)"
 
 link=""
-if [ -n "${TRILIUM_URL:-}" ] && [ -n "$id" ]; then
-  link="${TRILIUM_URL%/}/#root/$id"
-fi
+[ -n "$path" ] && link="$path"
 body="$title"
 [ -n "$link" ] && body="$title
-$link"
+$(basename "$link")"
 
 wait_s="${MEETING_NOTIFY_WAIT:-60}"
 if [ -n "$link" ] && command -v xdg-open >/dev/null 2>&1 \

@@ -4,7 +4,8 @@
 # Writes meeting-X.report.md next to the transcript and, only on success, the marker
 # meeting-X.notes-done. A second run for the same transcript does nothing (exit 0).
 # The agent must NOT create Todoist tasks; it returns proposals in its report, and the
-# last report lines are `NOTE_TITLE: ...` / `NOTE_ID: ...` (read by meeting-notify).
+# last report lines are `NOTE_TITLE: ...` / `NOTE_PATH: ...` (read by meeting-notify).
+# The agent writes the note as a Markdown file in the vault, under work/Meetings/.
 #
 # Environment:
 #   MEETING_NOTES_CMD      command run with `bash -c`; see DEFAULT_CMD below. It gets the
@@ -12,22 +13,22 @@
 #                          and must print its report on stdout.
 #   MEETING_NOTES_TIMEOUT  seconds before the agent is killed (default 900)
 #   MEETING_NOTES_DIR      transcript dir, holds .notes.log (default ~/notes)
-#   TRILIUM_MCP_URL, TRILIUM_MCP_TOKEN
-#                          required (only checked, values are never printed). When they are
-#                          empty the Trilium MCP server fails with INVALID_CONFIG.
+#   NOTES_DIR              the notes vault (default ~/Notes); it must exist. The agent gets
+#                          write access to it; notes go to $NOTES_DIR/work/Meetings/.
 # Exit codes: 0 done or already done, 1 agent failed or timed out (no marker),
 #             2 usage or missing config, 3 another run holds the lock for this transcript.
 set -u
 
 # --- TO VERIFY ON UBUNTU (`claude --help`): the flags are NOT confirmed. -------------
 # Open points: how to select the agent (`--agent meeting-notes`? or put "use the
-# meeting-notes agent" in the prompt), how to allow the Trilium MCP tools without a
-# prompt (`--allowedTools "mcp__trilium__*"`? `--permission-mode`?), and `-p` output
+# meeting-notes agent" in the prompt), whether `--add-dir` plus `--allowedTools` is
+# enough for the file tools to work without a prompt, and `-p` output
 # format. Change only this line, or set MEETING_NOTES_CMD (e.g. in the EnvironmentFile).
-DEFAULT_CMD='claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes'
+# The vault and the transcript folder are added as directories; only the file tools are allowed.
+DEFAULT_CMD='claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Write Edit Glob Grep'
 # --------------------------------------------------------------------------------------
 
-PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: create the Trilium meeting note. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_ID: <Trilium note id>".'
+PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: write the meeting note as a Markdown file in %s/work/Meetings. First check whether a note there already has the frontmatter line "transcript: %s"; if so, the transcript is already processed: write no note, say so in the report and output no pair of NOTE lines. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_PATH: <absolute path of the note file>".'
 
 transcript="${1:-}"
 if [ -z "$transcript" ] || [ ! -f "$transcript" ]; then
@@ -40,9 +41,9 @@ stem="${base%.txt}"
 transcript="$tdir/$base"
 marker="$tdir/$stem.notes-done"
 report="$tdir/$stem.report.md"
-NOTES_DIR="${MEETING_NOTES_DIR:-$HOME/notes}"
-mkdir -p "$NOTES_DIR" 2>/dev/null
-LOG="$NOTES_DIR/.notes.log"
+MDIR="${MEETING_NOTES_DIR:-$HOME/notes}"
+mkdir -p "$MDIR" 2>/dev/null
+LOG="$MDIR/.notes.log"
 TIMEOUT="${MEETING_NOTES_TIMEOUT:-900}"
 CMD="${MEETING_NOTES_CMD:-$DEFAULT_CMD}"
 
@@ -51,13 +52,13 @@ say() { printf '%s\n' "$*" >&2; log "$*"; }
 
 [ -e "$marker" ] && { log "already done, skipping"; exit 0; }
 
-missing=""
-[ -n "${TRILIUM_MCP_URL:-}" ] || missing="TRILIUM_MCP_URL"
-[ -n "${TRILIUM_MCP_TOKEN:-}" ] || missing="${missing:+$missing, }TRILIUM_MCP_TOKEN"
-if [ -n "$missing" ]; then
-  say "missing or empty environment variable(s): $missing. The Trilium MCP server would fail with INVALID_CONFIG. Set them in the daemon's EnvironmentFile (e.g. ~/.config/meeting/env, chmod 600)."
+NOTES_DIR="${NOTES_DIR:-$HOME/Notes}"
+if [ ! -d "$NOTES_DIR" ]; then
+  say "the notes vault does not exist: $NOTES_DIR. Set NOTES_DIR to the vault directory (default ~/Notes)."
   exit 2
 fi
+NOTES_DIR="$(cd "$NOTES_DIR" && pwd -P)"
+mkdir -p "$NOTES_DIR/work/Meetings" 2>/dev/null || { say "cannot create $NOTES_DIR/work/Meetings"; exit 2; }
 
 # --- lock (flock, or an mkdir lock when flock is missing, e.g. macOS) ------------------
 lockbase="$tdir/.$stem.notes-lock"
@@ -88,9 +89,10 @@ trap 'exit 130' INT TERM
 
 # --- run the agent with a time limit ---------------------------------------------------
 # shellcheck disable=SC2059
-MEETING_NOTES_PROMPT="$(printf "$PROMPT_TEMPLATE" "$transcript")"
+MEETING_NOTES_PROMPT="$(printf "$PROMPT_TEMPLATE" "$transcript" "$NOTES_DIR" "$base")"
 MEETING_NOTES_FILE="$transcript"
-export MEETING_NOTES_PROMPT MEETING_NOTES_FILE
+MEETING_NOTES_TDIR="$tdir"
+export MEETING_NOTES_PROMPT MEETING_NOTES_FILE MEETING_NOTES_TDIR NOTES_DIR
 log "start (timeout ${TIMEOUT}s)"
 
 rc=0
@@ -109,9 +111,7 @@ else
   [ "$rc" = 143 ] && rc=124
 fi
 
-# log the tail of stderr, with the token masked
 errtail="$(tail -n 20 "$tmp_err" | tr -d '\r')"
-errtail="${errtail//"${TRILIUM_MCP_TOKEN}"/***}"
 
 if [ "$rc" != 0 ]; then
   if [ "$rc" = 124 ]; then say "agent timed out after ${TIMEOUT}s, no marker written"
@@ -126,8 +126,8 @@ if [ ! -s "$tmp_out" ]; then
 fi
 
 cp "$tmp_out" "$report.part" && mv "$report.part" "$report" && : > "$marker" || { say "cannot write report or marker"; exit 1; }
-if ! grep -q '^NOTE_ID:' "$report"; then
-  log "warning: report has no NOTE_ID line"
+if ! grep -q '^NOTE_PATH:' "$report"; then
+  log "warning: report has no NOTE_PATH line"
 fi
 log "done, report $report"
 exit 0
