@@ -88,6 +88,7 @@
     "reason": "change the AI setup in the ai-setup repo",
     "paths": ["~/.claude", "~/.config/opencode"]
   },
+  "writeAllowed": ["~/Notes/memory", "~/Notes/work/memory"],
   "secretPaths": ["~/.ssh/id_*", "~/.aws/credentials", "**/.env", "**/.env.*"],
   "secretExcept": ["*.pub", "*.example", "*.sample", "*.template"],
   "secretSafeTools": ["ls", "stat", "chmod", "chown", "test", "[", "[[", "cd", "pushd", "rm", "unlink", "touch", "echo", "printf", "ssh", "ssh-add", "ssh-keygen", "git add", "git check-ignore"],

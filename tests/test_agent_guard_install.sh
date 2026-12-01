@@ -14,7 +14,7 @@ test_ag_install_settings_register_the_pretooluse_hook() {
   if jq -e --arg c "$cmd" '.hooks.PreToolUse | map(select(.matcher == "Bash|Write|Edit|MultiEdit|NotebookEdit")
       | .hooks[] | select(.type == "command" and .command == $c and .onFailure == "block")) | length == 1' \
       "$REPO/claude/settings.json" >/dev/null; then ok; else fail "PreToolUse guard hook missing or wrong"; fi
-  if jq -e '.hooks.SessionStart | length == 1' "$REPO/claude/settings.json" >/dev/null; then ok; else fail "SessionStart hook lost"; fi
+  if jq -e '.hooks.SessionStart | length == 2' "$REPO/claude/settings.json" >/dev/null; then ok; else fail "SessionStart hook lost"; fi
 }
 
 test_ag_install_overlay_policy_is_merged() {
@@ -53,7 +53,16 @@ test_ag_install_no_guard_leaves_the_guard_out() {
   assert_file "$HOME/.claude/settings.json"
   if [ -L "$HOME/.claude/settings.json" ]; then fail "settings.json should be a generated file"; else ok; fi
   if jq -e '(.hooks.PreToolUse // []) | length == 0' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "guard hook still in settings.json"; fi
-  if jq -e '.hooks.SessionStart | length == 1' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "other hooks lost"; fi
+  if jq -e '.hooks.SessionStart | length == 2' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "other hooks lost"; fi
+}
+
+test_ag_install_no_guard_keeps_the_notes_hooks() {
+  run_install --no-guard
+  assert_eq 0 "$RC" "install exits 0"
+  if jq -e '([.hooks.SessionStart[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude session-start") != null)
+      and ([.hooks.PostToolUse[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude post-tool") != null)
+      and ([.hooks.Stop[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude stop") != null)
+      and (.permissions.additionalDirectories | index("~/Notes") != null)' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "notes hooks lost in the no-guard copy"; fi
 }
 
 test_ag_install_no_guard_removes_an_installed_guard_and_guard_restores_it() {

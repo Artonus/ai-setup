@@ -319,6 +319,12 @@ def _is_secret(path: str, policy: dict, ctx: Ctx) -> bool:
     return False
 
 
+def _write_allowed(path: str, policy: dict, ctx: Ctx) -> bool:
+    """True when the real path sits under a policy writeAllowed root (symlinks cannot escape)."""
+    roots = [_real(_lex(_expand_home(p, ctx))) for p in policy.get("writeAllowed", [])]
+    return any(_under(_real(path), r) for r in roots)
+
+
 def _outside(path: str, ctx: Ctx) -> bool:
     roots = [r for r in [ctx.project_dir] + list(ctx.tmp_roots) if r]
     return not any(_under(_real(path), _real(r)) for r in roots)
@@ -692,6 +698,6 @@ def decide_path(tool: str, path: str, policy: dict, ctx: Ctx) -> Decision:
     prot = _protected(resolved, policy, ctx)
     if prot.decision != "none":
         return prot
-    if _outside(resolved, ctx):
+    if _outside(resolved, ctx) and not _write_allowed(resolved, policy, ctx):
         return _ask("protected-path", "%s writes %s outside the project" % (tool, resolved))
     return Decision()

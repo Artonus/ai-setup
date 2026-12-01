@@ -34,6 +34,22 @@ test_layout_settings_declare_defaults_and_plugins() {
   done
 }
 
+test_layout_settings_register_notes_hooks() {
+  local s="$ROOT/claude/settings.json"
+  if jq -e '[.hooks.SessionStart[] | select(.matcher == "^(startup|resume|clear|compact|fork)$") | .hooks[]
+      | select(.command == "\"$HOME/bin/notes-hook\" claude session-start" and .timeout == 30 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes SessionStart hook missing or wrong"; fi
+  if jq -e '[.hooks.PostToolUse[] | select(.matcher == "Write|Edit|MultiEdit|NotebookEdit") | .hooks[]
+      | select(.command == "\"$HOME/bin/notes-hook\" claude post-tool" and .timeout == 10 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes PostToolUse hook missing or wrong"; fi
+  if jq -e '[.hooks.Stop[].hooks[]
+      | select(.command == "\"$HOME/bin/notes-hook\" claude stop" and .timeout == 10 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes Stop hook missing or wrong"; fi
+  if jq -e '[.hooks.PreToolUse[].hooks[] | select(.command == "\"$HOME/bin/agent-guard\" claude" and .onFailure == "block")] | length == 1' "$s" >/dev/null; then ok; else fail "guard PreToolUse hook lost"; fi
+  if jq -e '[.hooks.SessionStart[].hooks[] | select(.command | contains("herdr-agent-state.sh"))] | length == 1' "$s" >/dev/null; then ok; else fail "herdr SessionStart hook lost"; fi
+}
+
+test_layout_settings_allow_notes_directory() {
+  if jq -e '.permissions.additionalDirectories | index("~/Notes") != null' "$ROOT/claude/settings.json" >/dev/null; then ok; else fail "~/Notes not in additionalDirectories"; fi
+}
+
 test_layout_settings_deny_dangerous_commands() {
   local s="$ROOT/claude/settings.json" r
   for r in 'Read(**/.env)' 'Read(**/.env.*)' 'Bash(git push --force:*)' 'Bash(git push -f:*)' \

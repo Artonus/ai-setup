@@ -170,3 +170,15 @@ test_ag_paths_tmp_script_not_in_project() {
   assert_eq none "$(ag_pcheck 'bash ./deploy.sh' | cut -f1)" "project script"
   rm -rf "$T"
 }
+
+test_agent_guard_paths_allow_vault_writes() {
+  ag_path_setup
+  local T="$AG_T" r
+  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/work/memory"
+  for r in 'Write ~/Notes/memory/x.md' 'Edit ~/Notes/work/memory/x.md' 'Write ~/Notes/memory/y/z.md'; do
+    set -- $r
+    assert_eq none "$(ag_ppath "$1" "$2" | cut -f1)" "vault write allowed: $2"
+  done
+  assert_eq ask "$(ag_ppath Write '~/.zshrc' | cut -f1)" "protected paths still ask"
+  rm -rf "$T"
+}
