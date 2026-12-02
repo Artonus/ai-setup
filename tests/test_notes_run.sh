@@ -22,7 +22,7 @@ echo "vault-seen \$NOTES_DIR" >> "$T/agent.env"
 [ -f "$T/agent-sleep" ] && sleep "\$(cat "$T/agent-sleep")"
 if [ -f "$T/agent-fail" ]; then echo "boom" >&2; exit 7; fi
 echo "# Report"
-echo "Proposed Todoist tasks: none"
+echo "Proposed tasks: none"
 echo "NOTE_TITLE: Standup 2026-01-01"
 mkdir -p "$N_VAULT/work/Meetings"
 printf -- '---\\ndescription: d\\ntags: [meeting]\\nupdated: 2026-01-01\\ntranscript: meeting-2026-01-01-1000.txt\\n---\\n' > "$N_VAULT/work/Meetings/2026-01-01 Standup.md"
@@ -52,7 +52,7 @@ test_notes_run_success() {
   assert_contains "$(cat "$N_DIR/.notes.log")" "done" "log has done"
 }
 
-test_notes_run_prompt_forbids_todoist() {
+test_notes_run_prompt_forbids_task_creation() {
   _n_setup
   cat > "$N_BIN/agent" <<EOS
 #!/usr/bin/env bash
@@ -60,7 +60,8 @@ echo "\$MEETING_NOTES_PROMPT" > "$T/prompt"
 echo "NOTE_TITLE: t"
 EOS
   _n_run
-  assert_contains "$(cat "$T/prompt")" "Do NOT create any Todoist" "prompt forbids todoist"
+  assert_contains "$(cat "$T/prompt")" "Do NOT create any tasks" "prompt forbids creating tasks"
+  assert_contains "$(cat "$T/prompt")" "Proposed tasks" "prompt names the Proposed tasks section"
   assert_contains "$(cat "$T/prompt")" "$N_TR" "prompt names the file"
 }
 

@@ -3,7 +3,7 @@
 #
 # Writes meeting-X.report.md next to the transcript and, only on success, the marker
 # meeting-X.notes-done. A second run for the same transcript does nothing (exit 0).
-# The agent must NOT create Todoist tasks; it returns proposals in its report, and the
+# The agent must NOT create tasks; it returns proposals in its report, and the
 # last report lines are `NOTE_TITLE: ...` / `NOTE_PATH: ...` (read by meeting-notify).
 # The agent writes the note as a Markdown file in the vault, under work/Meetings/.
 #
@@ -36,7 +36,7 @@ set -u
 DEFAULT_CMD='cd "$NOTES_DIR" && claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Glob Grep "Write(/$NOTES_DIR/work/Meetings/**)" "Edit(/$NOTES_DIR/work/Meetings/**)"'
 # --------------------------------------------------------------------------------------
 
-PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: write the meeting note as a Markdown file in %s/work/Meetings. First check whether a note there already has the frontmatter line "transcript: %s"; if so, the transcript is already processed: write no note, say so in the report and output no pair of NOTE lines. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_PATH: <absolute path of the note file>".'
+PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: write the meeting note as a Markdown file in %s/work/Meetings. First check whether a note there already has the frontmatter line "transcript: %s"; if so, the transcript is already processed: write no note, say so in the report and output no pair of NOTE lines. Do NOT create any tasks; list them under "Proposed tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_PATH: <absolute path of the note file>".'
 
 transcript="${1:-}"
 if [ -z "$transcript" ] || [ ! -f "$transcript" ]; then

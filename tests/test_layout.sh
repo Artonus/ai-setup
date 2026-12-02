@@ -250,7 +250,10 @@ test_layout_meeting_notes_agent_describes_sidecar_labels_and_report() {
   assert_contains "$c" "Remote N" "agent describes Remote N speaker labels"
   assert_contains "$c" "NOTE_TITLE:" "report ends with a NOTE_TITLE line"
   assert_contains "$c" "NOTE_PATH:" "report ends with a NOTE_PATH line"
-  assert_contains "$c" "Proposed Todoist tasks" "report keeps the Proposed Todoist tasks section"
+  assert_contains "$c" "Proposed tasks" "report keeps the Proposed tasks section"
+  assert_contains "$c" "Linear" "agent proposes tasks to Linear"
+  assert_contains "$c" "work-tracker" "agent defers to the work-tracker skill when the work overlay is installed"
+  if printf '%s' "$c" | grep -qi todoist; then fail "agent still mentions Todoist"; else ok; fi
 }
 
 test_layout_meeting_tools_are_executable() {

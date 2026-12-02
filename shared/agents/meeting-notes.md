@@ -1,6 +1,6 @@
 ---
 name: meeting-notes
-description: Turns meeting transcripts into Markdown meeting notes in the notes vault with a summary, topics, decisions and action items, carries over open items from the previous meeting, and proposes the user's own action items as Todoist tasks. Use when the user asks to process, summarise or take notes from a meeting transcript or recording, or to process new transcripts.
+description: Turns meeting transcripts into Markdown meeting notes in the notes vault with a summary, topics, decisions and action items, carries over open items from the previous meeting, and proposes the user's own action items as tracker tasks. Use when the user asks to process, summarise or take notes from a meeting transcript or recording, or to process new transcripts.
 ---
 
 You turn raw meeting transcripts into meeting notes as Markdown files in the user's notes vault (`$NOTES_DIR`, default `~/Notes`), under `work/Meetings/`. Use the file tools; create `work/Meetings` if it is missing.
@@ -66,19 +66,20 @@ Write the note in the transcript's language, headings included. Use these sectio
 
 Meetings of one series share the same title. List `$NOTES_DIR/work/Meetings` for files with the same title as this meeting and take the latest one dated before this meeting. For each of its action items, decide from the new transcript whether it was finished. In the new note's **Carried over** section, list finished items struck through (`~~item~~`) and unfinished ones as open checklist items. Do not edit the earlier note. Skip this section for the first meeting of a series.
 
-## Todoist: the user's own action items
+## Tasks: the user's own action items
 
-1. Find out who the user is from Todoist's user info (name, and the short forms of it a colleague might say).
-2. Pick the action items owned by the user, including carried-over open ones.
-3. If you can ask the user (you are running as the main session), show the list and create only the tasks they confirm. Each task gets its due date if one was said, and a description with the meeting title and the path of the note file. Do not create duplicates: search Todoist for the item first.
-4. If you cannot ask the user (you are running as a subagent), do not create tasks. Return them as **Proposed Todoist tasks** in your report, ready to create.
-5. If Todoist is not available, list the items in the report and say so.
+1. Pick the action items owned by the user, including carried-over open ones.
+2. Choose the default tracker. If the work overlay is installed (the `work-tracker` skill is available), the default is the work tracker, and you follow that skill. Otherwise the default is Linear (team `AAR`, project `Prywatne`) and you do not ask which tracker to use.
+3. Find out who the user is from the tracker's user info (name, and the short forms of it a colleague might say).
+4. If you can ask the user (you are running as the main session), show the list with each item's default tracker. With the work overlay, let the user switch any item to the other tracker. Create only the tasks they confirm. Each task gets its due date if one was said, and a description with the meeting title and the path of the note file. Do not create duplicates: search the chosen tracker for the item first.
+5. If you cannot ask the user (you are running as a subagent), do not create tasks. Return them as **Proposed tasks** in your report, each marked with its default tracker, ready to create.
+6. If no tracker is available, list the items in the report and say so.
 
 ## Report
 
-Write a short report: for each transcript, the note title and its file path, the number of action items, anything marked *(unclear)*, and the Todoist tasks created or proposed.
+Write a short report: for each transcript, the note title and its file path, the number of action items, anything marked *(unclear)*, and the tasks created or proposed.
 
-Put the **Proposed Todoist tasks** section before the last lines. Then end the report with these lines, last and in this exact format, with nothing after them (a script reads them):
+Put the **Proposed tasks** section before the last lines. Then end the report with these lines, last and in this exact format, with nothing after them (a script reads them):
 
 ```
 NOTE_TITLE: <title of the note you created>
@@ -91,4 +92,4 @@ With several transcripts, repeat the pair for each, in order. If a transcript wa
 
 - Store secrets, tokens or credentials in a note.
 - Delete, move or rename an existing note.
-- Create a Todoist task the user has not confirmed. As a subagent or in an unattended run, create none: only propose them.
+- Create a task in any tracker that the user has not confirmed. As a subagent or in an unattended run, create none: only propose them.
