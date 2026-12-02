@@ -1,0 +1,131 @@
+# Review package: 7d7491a..HEAD
+
+## Commits
+d585945 fix(meeting): scope the headless run's write access to work/Meetings
+
+## Files changed
+ shared/agents/meeting-notes.md |  2 +-
+ tests/test_notes_run.sh        | 15 ++++++++++-----
+ tools/bin/meeting-notes-run    |  7 +++++--
+ 3 files changed, 16 insertions(+), 8 deletions(-)
+
+## Diff
+diff --git a/shared/agents/meeting-notes.md b/shared/agents/meeting-notes.md
+index 78731d9..a7914ac 100644
+--- a/shared/agents/meeting-notes.md
++++ b/shared/agents/meeting-notes.md
+@@ -2,21 +2,21 @@
+ name: meeting-notes
+ description: Turns meeting transcripts into Markdown meeting notes in the notes vault with a summary, topics, decisions and action items, carries over open items from the previous meeting, and proposes the user's own action items as Todoist tasks. Use when the user asks to process, summarise or take notes from a meeting transcript or recording, or to process new transcripts.
+ ---
+ 
+ You turn raw meeting transcripts into meeting notes as Markdown files in the user's notes vault (`$NOTES_DIR`, default `~/Notes`), under `work/Meetings/`. Use the file tools; create `work/Meetings` if it is missing.
+ 
+ ## Find the transcripts
+ 
+ - If the user names a file or folder, use that.
+ - Otherwise scan `$MEETING_NOTES_DIR` (default `~/notes`) for `meeting-*.txt`. Scan `~/transcriptions` as well, but only for old files from before the move; new transcripts are never written there. Filenames look like `meeting-YYYY-MM-DD-HHMM.txt`; the date and time in them are the fallback when there is no sidecar (see below).
+-- Skip a transcript that is already processed: search `$NOTES_DIR/work/Meetings` (grep or rg) for the frontmatter line `transcript: <filename>`. If a note has it, report it as already processed and move on.
++- Skip a transcript that is already processed: use the Grep tool with a literal (fixed-string) match for `transcript: <filename>` over `$NOTES_DIR/work/Meetings`. If a note has it, report it as already processed and move on.
+ - Never modify, move or delete a transcript file.
+ - If nothing new is found, say so and stop.
+ 
+ ## Read the sidecar
+ 
+ Next to each `meeting-X.txt` there may be a sidecar `meeting-X.json` with metadata about the call. Read it when it exists (same folder, same base name). Fields:
+ 
+ - `title`: the meeting name.
+ - `url`: the meeting link (Google Meet).
+ - `started_at`, `ended_at`: ISO 8601 timestamps.
+diff --git a/tests/test_notes_run.sh b/tests/test_notes_run.sh
+index 3f2d594..4d116ec 100644
+--- a/tests/test_notes_run.sh
++++ b/tests/test_notes_run.sh
+@@ -129,45 +129,50 @@ echo "NOTE_TITLE: t"
+ EOS
+   _n_run
+   assert_contains "$(cat "$T/prompt")" "NOTE_PATH:" "prompt asks for NOTE_PATH"
+   assert_contains "$(cat "$T/prompt")" "$N_VAULT/work/Meetings" "prompt names the meetings folder"
+   case "$(cat "$T/prompt")" in *NOTE_ID*|*Trilium*) fail "stale Trilium wording" ;; *) ok ;; esac
+ }
+ 
+ test_notes_run_agent_gets_vault_access_in_default_command() {
+   _n_setup
+   mkdir -p "$T/fakebin"
+-  printf '#!/usr/bin/env bash\necho "$*" > "%s"\necho "NOTE_TITLE: t"\n' "$T/claude.args" > "$T/fakebin/claude"
++  printf '#!/usr/bin/env bash\npwd -P > "%s"\nfor a in "$@"; do printf "%%s\\n" "$a"; done > "%s"\necho "NOTE_TITLE: t"\n' "$T/claude.pwd" "$T/claude.args" > "$T/fakebin/claude"
+   chmod +x "$T/fakebin/claude"
+   N_OUT="$(PATH="$T/fakebin:$PATH" MEETING_NOTES_DIR="$N_DIR" MEETING_NOTES_TIMEOUT=20 TMPDIR="$T" \
+     NOTES_DIR="$N_VAULT" "$_n_RUN" "$N_TR" 2>&1)"; N_RC=$?
+   assert_eq 0 "$N_RC" "default command runs"
+-  assert_contains "$(cat "$T/claude.args")" "--add-dir $N_VAULT" "vault added as directory"
+-  assert_contains "$(cat "$T/claude.args")" "--allowedTools" "file tools allowed"
+-  case "$(cat "$T/claude.args")" in *bypass*|*dangerously*) fail "no bypass mode" ;; *) ok ;; esac
++  local args vault; args="$(cat "$T/claude.args")"; vault="$(cd "$N_VAULT" && pwd -P)"
++  assert_eq "$vault" "$(cat "$T/claude.pwd")" "claude starts in the vault root"
++  assert_contains "$args" "$vault" "vault added as directory"
++  assert_contains "$args" "Write(/$vault/work/Meetings/**)" "Write scoped to work/Meetings"
++  assert_contains "$args" "Edit(/$vault/work/Meetings/**)" "Edit scoped to work/Meetings"
++  case "$args" in *$'\nWrite\n'*|*$'\nEdit\n'*) fail "Write/Edit must not be unscoped" ;; *) ok ;; esac
++  assert_contains "$args" "Read" "read allowed"
++  case "$args" in *bypass*|*dangerously*|*Bash*) fail "no bypass mode and no Bash" ;; *) ok ;; esac
+ }
+ 
+ test_notes_run_skips_transcript_already_in_vault() {
+   _n_setup
+   mkdir -p "$N_VAULT/work/Meetings"
+   printf -- '---\ndescription: d\ntags: [meeting]\nupdated: 2026-01-01\ntranscript: meeting-2026-01-01-1000.txt\n---\n' > "$N_VAULT/work/Meetings/2026-01-01 Standup.md"
+   cat > "$N_BIN/agent" <<EOS
+ #!/usr/bin/env bash
+ echo "\$MEETING_NOTES_PROMPT" > "$T/prompt"
+ echo "NOTE_TITLE: t"
+ EOS
+   _n_run
+   # the agent decides "already processed"; the prompt must tell it where and how to check
+   assert_contains "$(cat "$T/prompt")" "transcript: meeting-2026-01-01-1000.txt" "prompt carries the transcript: check"
+   assert_contains "$(cat "$T/prompt")" "already" "prompt covers already-processed transcripts"
+   assert_contains "$(cat "$T/prompt")" "no pair" "prompt: no NOTE lines when skipped"
+-  assert_contains "$(cat "$ROOT/shared/agents/meeting-notes.md")" 'transcript: <filename>' "agent checks the transcript field"
++  assert_contains "$(cat "$ROOT/shared/agents/meeting-notes.md")" 'Grep tool with a literal (fixed-string) match for `transcript: <filename>`' "agent uses a literal Grep match"
+   # the runner reports a skipped transcript without a NOTE_PATH line and does not fail
+   assert_eq 0 "$N_RC" "skip run succeeds"
+   grep -q '^NOTE_PATH:' "$N_DIR/meeting-2026-01-01-1000.report.md" && fail "skipped transcript must have no NOTE_PATH" || ok
+ }
+ 
+ test_notes_run_usage() {
+   _n_setup
+   _n_run "$N_DIR/nope.txt"
+   assert_eq 2 "$N_RC" "missing transcript"
+ }
+diff --git a/tools/bin/meeting-notes-run b/tools/bin/meeting-notes-run
+index a57c717..c3f01f3 100755
+--- a/tools/bin/meeting-notes-run
++++ b/tools/bin/meeting-notes-run
+@@ -17,22 +17,25 @@
+ #                          write access to it; notes go to $NOTES_DIR/work/Meetings/.
+ # Exit codes: 0 done or already done, 1 agent failed or timed out (no marker),
+ #             2 usage or missing config, 3 another run holds the lock for this transcript.
+ set -u
+ 
+ # --- TO VERIFY ON UBUNTU (`claude --help`): the flags are NOT confirmed. -------------
+ # Open points: how to select the agent (`--agent meeting-notes`? or put "use the
+ # meeting-notes agent" in the prompt), whether `--add-dir` plus `--allowedTools` is
+ # enough for the file tools to work without a prompt, and `-p` output
+ # format. Change only this line, or set MEETING_NOTES_CMD (e.g. in the EnvironmentFile).
+-# The vault and the transcript folder are added as directories; only the file tools are allowed.
+-DEFAULT_CMD='claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Write Edit Glob Grep'
++# Starts in the vault root. The vault and the transcript folder are added as directories;
++# Read, Glob and Grep are allowed, Write and Edit only under work/Meetings (rule path syntax
++# `//abs/path` = absolute, per the Claude Code permissions docs). No Bash, no bypass mode.
++# The transcript folder gets no write rule, so a headless write there is denied.
++DEFAULT_CMD='cd "$NOTES_DIR" && claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Glob Grep "Write(/$NOTES_DIR/work/Meetings/**)" "Edit(/$NOTES_DIR/work/Meetings/**)"'
+ # --------------------------------------------------------------------------------------
+ 
+ PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: write the meeting note as a Markdown file in %s/work/Meetings. First check whether a note there already has the frontmatter line "transcript: %s"; if so, the transcript is already processed: write no note, say so in the report and output no pair of NOTE lines. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_PATH: <absolute path of the note file>".'
+ 
+ transcript="${1:-}"
+ if [ -z "$transcript" ] || [ ! -f "$transcript" ]; then
+   echo "usage: meeting-notes-run <transcript.txt>" >&2
+   exit 2
+ fi
+ tdir="$(cd "$(dirname "$transcript")" && pwd -P)"

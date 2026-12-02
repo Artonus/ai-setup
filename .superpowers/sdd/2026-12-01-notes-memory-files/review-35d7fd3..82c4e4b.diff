@@ -1,0 +1,98 @@
+# Review package: 35d7fd3..HEAD
+
+## Commits
+82c4e4b fix(guard): match the vault exclusions case-insensitively
+
+## Files changed
+ tests/test_agent_guard_paths.sh | 22 +++++++++++++++++++++-
+ tools/lib/agent_guard/rules.py  |  7 +++++--
+ 2 files changed, 26 insertions(+), 3 deletions(-)
+
+## Diff
+diff --git a/tests/test_agent_guard_paths.sh b/tests/test_agent_guard_paths.sh
+index 851b1d4..4c8afdf 100644
+--- a/tests/test_agent_guard_paths.sh
++++ b/tests/test_agent_guard_paths.sh
+@@ -181,26 +181,46 @@ test_agent_guard_paths_allow_vault_writes() {
+   assert_eq none "$(ag_ppath Edit '~/Notes/work/memory/x.md' | cut -f1)" "Edit allowed"
+   assert_eq ask "$(ag_ppath Write '~/.zshrc' | cut -f1)" "protected paths still ask"
+   rm -rf "$T"
+ }
+ 
+ test_agent_guard_paths_vault_exclusions_and_lookalikes_ask() {
+   ag_path_setup
+   local T="$AG_T" f
+   mkdir -p "$T/home/Notes/memory" "$T/home/Notes/.git/hooks" "$T/home/Notes2" "$T/home/NotesX"
+   for f in '~/Notes/.git/hooks/post-commit' '~/Notes/.git/config' '~/Notes/.obsidian/plugins/x/main.js' \
+-           '~/Notes/memory/../.git/config' '~/Notes2/x.md' '~/NotesX/y.md' '~/Notes/../foo.txt'; do
++           '~/Notes/memory/../.git/config' '~/Notes/.GIT/config' '~/Notes/.Git/hooks/post-commit' '~/Notes/.Obsidian/x' '~/Notes/.OBSIDIAN/plugins/x/main.js' '~/Notes2/x.md' '~/NotesX/y.md' '~/Notes/../foo.txt'; do
+     assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault write asks: $f"
+   done
+   rm -rf "$T"
+ }
+ 
++test_agent_guard_paths_casefold_exclusion_does_not_overmatch() {
++  ag_path_setup
++  local T="$AG_T" f
++  mkdir -p "$T/home/Notes"
++  for f in '~/Notes/.gitignore-notes/x.md' '~/Notes/gitnotes/x.md' '~/Notes/obsidian-notes/x.md'; do
++    assert_eq none "$(ag_ppath Write "$f" | cut -f1)" "lookalike still allowed: $f"
++  done
++  rm -rf "$T"
++}
++
++test_agent_guard_paths_vault_root_symlinked_to_home_does_not_widen() {
++  ag_path_setup
++  local T="$AG_T" f
++  ln -s "$T/home" "$T/home/Notes"
++  for f in '~/Notes/bin/agent-guard' '~/Notes/Library/LaunchAgents/x.plist' '~/Notes/x.md'; do
++    assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault root -> HOME asks: $f"
++  done
++  rm -rf "$T"
++}
++
+ test_agent_guard_paths_symlinked_vault_entries_do_not_widen() {
+   ag_path_setup
+   local T="$AG_T"
+   mkdir -p "$T/home/Notes" "$T/outside/etc" "$T/home/Notes/.git"
+   ln -s "$T/outside/etc" "$T/home/Notes/memory"
+   assert_eq ask "$(ag_ppath Write "$T/outside/etc/hosts" | cut -f1)" "target of a symlinked memory dir"
+   assert_eq ask "$(ag_ppath Write '~/Notes/memory/hosts' | cut -f1)" "write through the symlink leaves the vault"
+   rm "$T/home/Notes/memory"; ln -s "$T/home" "$T/home/Notes/memory"
+   assert_eq ask "$(ag_ppath Write '~/foo.txt' | cut -f1)" "memory -> HOME does not allow HOME"
+   assert_eq ask "$(ag_ppath Write '~/bin/agent-guard' | cut -f1)" "memory -> HOME does not allow ~/bin"
+diff --git a/tools/lib/agent_guard/rules.py b/tools/lib/agent_guard/rules.py
+index 71d1eba..b3d882c 100644
+--- a/tools/lib/agent_guard/rules.py
++++ b/tools/lib/agent_guard/rules.py
+@@ -315,25 +315,28 @@ def _is_secret(path: str, policy: dict, ctx: Ctx) -> bool:
+         for pat in policy.get("secretPaths", []):
+             glob = "*/" + pat[3:] if pat.startswith("**/") else _expand_home(pat, ctx)
+             if fnmatch.fnmatchcase(form, glob):
+                 return True
+     return False
+ 
+ 
+ def _write_allowed(path: str, policy: dict, ctx: Ctx) -> bool:
+     """True when the path is lexically and really under a writeAllowed root and not under a
+     writeAllowedExcept path. A root that resolves outside its own parent widens nothing."""
+-    if _in_any(path, policy.get("writeAllowedExcept", []), ctx):
++    # Case-insensitive: the default macOS filesystem folds letter case, so .GIT is .git.
++    excepts = [r.casefold() for p in policy.get("writeAllowedExcept", []) for r in _forms(_lex(_expand_home(p, ctx)))]
++    if any(_under(f.casefold(), r) for f in _forms(path) for r in excepts):
+         return False
+     for pat in policy.get("writeAllowed", []):
+         root = _lex(_expand_home(pat, ctx))
+-        if not _under(_real(root), _real(os.path.dirname(root))):
++        real_parent = _real(os.path.dirname(root))
++        if _real(root) == real_parent or not _under(_real(root), real_parent):
+             continue
+         if _under(_lex(path), root) and _under(_real(path), _real(root)):
+             return True
+     return False
+ 
+ 
+ def _outside(path: str, ctx: Ctx) -> bool:
+     roots = [r for r in [ctx.project_dir] + list(ctx.tmp_roots) if r]
+     return not any(_under(_real(path), _real(r)) for r in roots)
+ 

@@ -1,0 +1,597 @@
+# Review package: 82c4e4b..HEAD
+
+## Commits
+7d7491a feat(meeting): write meeting notes into the vault
+
+## Files changed
+ shared/agents/meeting-notes.md |  31 +++++++-----
+ tests/test_layout.sh           |   2 +-
+ tests/test_notes_run.sh        | 104 +++++++++++++++++++++++++++++------------
+ tools/bin/meeting-notes-run    |  44 ++++++++---------
+ tools/bin/meeting-notify       |  17 +++----
+ 5 files changed, 125 insertions(+), 73 deletions(-)
+
+## Diff
+diff --git a/shared/agents/meeting-notes.md b/shared/agents/meeting-notes.md
+index 953ae00..78731d9 100644
+--- a/shared/agents/meeting-notes.md
++++ b/shared/agents/meeting-notes.md
+@@ -1,22 +1,22 @@
+ ---
+ name: meeting-notes
+-description: Turns meeting transcripts into Trilium meeting notes with a summary, topics, decisions and action items, carries over open items from the previous meeting, and proposes the user's own action items as Todoist tasks. Use when the user asks to process, summarise or take notes from a meeting transcript or recording, or to process new transcripts.
++description: Turns meeting transcripts into Markdown meeting notes in the notes vault with a summary, topics, decisions and action items, carries over open items from the previous meeting, and proposes the user's own action items as Todoist tasks. Use when the user asks to process, summarise or take notes from a meeting transcript or recording, or to process new transcripts.
+ ---
+ 
+-You turn raw meeting transcripts into meeting notes in the user's Trilium knowledge base, reached through the `trilium` MCP tools.
++You turn raw meeting transcripts into meeting notes as Markdown files in the user's notes vault (`$NOTES_DIR`, default `~/Notes`), under `work/Meetings/`. Use the file tools; create `work/Meetings` if it is missing.
+ 
+ ## Find the transcripts
+ 
+ - If the user names a file or folder, use that.
+ - Otherwise scan `$MEETING_NOTES_DIR` (default `~/notes`) for `meeting-*.txt`. Scan `~/transcriptions` as well, but only for old files from before the move; new transcripts are never written there. Filenames look like `meeting-YYYY-MM-DD-HHMM.txt`; the date and time in them are the fallback when there is no sidecar (see below).
+-- Skip a transcript that is already processed: search Trilium for `#transcript="<filename>"`. If a note exists, report it and move on.
++- Skip a transcript that is already processed: search `$NOTES_DIR/work/Meetings` (grep or rg) for the frontmatter line `transcript: <filename>`. If a note has it, report it as already processed and move on.
+ - Never modify, move or delete a transcript file.
+ - If nothing new is found, say so and stop.
+ 
+ ## Read the sidecar
+ 
+ Next to each `meeting-X.txt` there may be a sidecar `meeting-X.json` with metadata about the call. Read it when it exists (same folder, same base name). Fields:
+ 
+ - `title`: the meeting name.
+ - `url`: the meeting link (Google Meet).
+ - `started_at`, `ended_at`: ISO 8601 timestamps.
+@@ -30,56 +30,65 @@ Transcripts are raw speech-to-text output with some noise. They come in two shap
+ 
+ - **Labelled** (recorded calls): lines like `[12:34] Me: …`, `[12:40] Remote: …` or `[12:41] Remote 2: …`. `Me` is the user (their microphone). `Remote` is everyone else on the call, not one person (speakers were not separated). `Remote 1`, `Remote 2`, … are separate people on the remote side, told apart by voice; they are anonymous. So "I'll do it" on a `Me` line makes the user the owner, and a commitment on a `Remote N` line belongs to that one person. Give a `Remote N` a name only if someone said it in the conversation, and then note it as inferred. The numbers are valid only inside one transcript: do not assume `Remote 1` is the same person in another meeting.
+ - **Unlabelled** (older or in-room recordings): plain text, no speakers, no timestamps.
+ 
+ - Ignore filler (greetings, "hej", small talk) and lines that are obvious speech-to-text artefacts, such as "Dziękuję za oglądanie!" or "Thanks for watching!".
+ - Read misheard words from context when the meaning is clear. When it is not, keep the word and mark it *(unclear)*.
+ - Take other people's names only from what was said (including who `Remote` speakers address or are addressed as). Mark attendees and owners worked out from context as *(inferred)*; names from the sidecar `participants` are known from the meeting, so do not mark them. Never invent an owner, a deadline or a decision.
+ 
+ ## Write the note
+ 
+-1. **Find the root.** Search for `#meetingNotesRoot`. If there is none, create a top-level text note `Meetings` and give it that label.
+-2. **Pick the project.** Work out which project the meeting is about from what was discussed, and match it to the existing child notes of `Meetings` (titles are project names). If none fits but the project is clear, create a child note for it, titled like its siblings. If the project is unclear, use the child `Other` (create it if missing). Do not ask; report the choice at the end.
+-3. **Create the note** under the project note, as a text note (Markdown content), titled `YYYY-MM-DD HH:MM <name>`, for example `2026-10-12 10:30 Daily`. Take the name from the sidecar `title`; if there is none, make a short name from the content. Take the date and time from the sidecar `started_at` (in local time); if there is none, from the filename.
+-4. **Label it** `#meeting`, `#project=<project note title>` and `#transcript=<filename>`.
++1. **Name the file.** `$NOTES_DIR/work/Meetings/YYYY-MM-DD <title>.md`. Take the title from the sidecar `title`; if there is none, make a short name from the content. Take the date from the sidecar `started_at` (in local time); if there is none, from the filename. Drop characters not allowed in file names (`/`, `:`). Never overwrite an existing file; if the name is taken, add the time (`YYYY-MM-DD HHMM <title>.md`).
++2. **Add frontmatter**, then the body:
++
++```yaml
++---
++description: One sentence saying what the meeting was about.
++tags: [meeting]
++updated: YYYY-MM-DD
++transcript: <filename of the transcript, e.g. meeting-2026-10-12-1030.txt>
++---
++```
++
++   `updated` is today's date. Reuse tags already in `$NOTES_DIR/INDEX.md` (always include `meeting`); add no new tag when an existing one fits. Start the body with the heading `# <title>` and the start time.
+ 
+ Write the note in the transcript's language, headings included. Use these sections, in this order, and leave out a section only when it would be empty:
+ 
+ - **Meeting link**: the sidecar `url`, as a Markdown link, right under the title. Leave it out when there is no `url`.
+ - **Summary**: 3 to 6 sentences on what the meeting was for and what came out of it.
+ - **Attendees**: the sidecar `participants` first (as present at the meeting), then other names mentioned as present; mark those worked out from context *(inferred)*.
+ - **Topics**: one bullet per topic, with a line or two on what was said.
+ - **Decisions**: what was agreed.
+ - **Action items**: a checklist; each item has an owner (or *unassigned*), a due date only if one was said, and a short context.
+ - **Open questions and risks**: what was raised but not resolved.
+ - **Carried over**: see below.
+ 
+ ## Carry over open items
+ 
+-Read the most recent earlier note (by date in the title) in the same project folder. For each of its action items, decide from the new transcript whether it was finished. In the new note's **Carried over** section, list finished items struck through (`~~item~~`) and unfinished ones as open checklist items. Do not edit the earlier note. Skip this section for the first meeting in a project.
++Meetings of one series share the same title. List `$NOTES_DIR/work/Meetings` for files with the same title as this meeting and take the latest one dated before this meeting. For each of its action items, decide from the new transcript whether it was finished. In the new note's **Carried over** section, list finished items struck through (`~~item~~`) and unfinished ones as open checklist items. Do not edit the earlier note. Skip this section for the first meeting of a series.
+ 
+ ## Todoist: the user's own action items
+ 
+ 1. Find out who the user is from Todoist's user info (name, and the short forms of it a colleague might say).
+ 2. Pick the action items owned by the user, including carried-over open ones.
+-3. If you can ask the user (you are running as the main session), show the list and create only the tasks they confirm. Each task gets its due date if one was said, and a description with the meeting title and a link to the Trilium note. Do not create duplicates: search Todoist for the item first.
++3. If you can ask the user (you are running as the main session), show the list and create only the tasks they confirm. Each task gets its due date if one was said, and a description with the meeting title and the path of the note file. Do not create duplicates: search Todoist for the item first.
+ 4. If you cannot ask the user (you are running as a subagent), do not create tasks. Return them as **Proposed Todoist tasks** in your report, ready to create.
+ 5. If Todoist is not available, list the items in the report and say so.
+ 
+ ## Report
+ 
+-Write a short report: for each transcript, the note title and where it was placed (and whether that project folder is new or `Other`), the number of action items, anything marked *(unclear)*, and the Todoist tasks created or proposed.
++Write a short report: for each transcript, the note title and its file path, the number of action items, anything marked *(unclear)*, and the Todoist tasks created or proposed.
+ 
+ Put the **Proposed Todoist tasks** section before the last lines. Then end the report with these lines, last and in this exact format, with nothing after them (a script reads them):
+ 
+ ```
+ NOTE_TITLE: <title of the note you created>
+-NOTE_ID: <Trilium note id, or empty if unknown>
++NOTE_PATH: <absolute path of the note file>
+ ```
+ 
+ With several transcripts, repeat the pair for each, in order. If a transcript was skipped (already processed) or failed, give no pair for it.
+ 
+ ## Never
+ 
+ - Store secrets, tokens or credentials in a note.
+ - Delete, move or rename an existing note.
+ - Create a Todoist task the user has not confirmed. As a subagent or in an unattended run, create none: only propose them.
+diff --git a/tests/test_layout.sh b/tests/test_layout.sh
+index 7d45cc6..e2a7d5b 100644
+--- a/tests/test_layout.sh
++++ b/tests/test_layout.sh
+@@ -268,21 +268,21 @@ test_layout_meeting_notes_agent_has_shared_frontmatter() {
+ }
+ 
+ test_layout_meeting_notes_agent_describes_sidecar_labels_and_report() {
+   local c; c="$(cat "$ROOT/shared/agents/meeting-notes.md" 2>/dev/null)"
+   assert_contains "$c" "meeting-X.json" "agent reads the sidecar next to the transcript"
+   assert_contains "$c" "started_at" "agent uses started_at from the sidecar"
+   assert_contains "$c" "participants" "agent uses sidecar participants"
+   assert_contains "$c" "MEETING_NOTES_DIR" "agent scans the K2 notes directory"
+   assert_contains "$c" "Remote N" "agent describes Remote N speaker labels"
+   assert_contains "$c" "NOTE_TITLE:" "report ends with a NOTE_TITLE line"
+-  assert_contains "$c" "NOTE_ID:" "report ends with a NOTE_ID line"
++  assert_contains "$c" "NOTE_PATH:" "report ends with a NOTE_PATH line"
+   assert_contains "$c" "Proposed Todoist tasks" "report keeps the Proposed Todoist tasks section"
+ }
+ 
+ test_layout_meeting_tools_are_executable() {
+   local f
+   for f in tools/bin/meeting-rec tools/bin/meeting-transcribe tools/lib/merge-tracks.py; do
+     if [ -x "$ROOT/$f" ]; then ok; else fail "$f is not executable"; fi
+   done
+ }
+ 
+diff --git a/tests/test_notes_run.sh b/tests/test_notes_run.sh
+index 47ae489..3f2d594 100644
+--- a/tests/test_notes_run.sh
++++ b/tests/test_notes_run.sh
+@@ -1,59 +1,62 @@
+ #!/usr/bin/env bash
+ # Tests for tools/bin/meeting-notes-run and meeting-notify, with fake agent and desktop tools.
+ # Helpers are prefixed _n_ so run.sh does not take them for tests.
+ 
+ _n_RUN="$ROOT/tools/bin/meeting-notes-run"
+ _n_NOTIFY="$ROOT/tools/bin/meeting-notify"
+-_n_TOKEN="s3cr3t-token-value"
+ 
+ _n_setup() {
+   N_DIR="$T/notes"
++  N_VAULT="$T/vault"
+   N_BIN="$T/bin"
+   N_CALLS="$T/agent.calls"
+-  mkdir -p "$N_DIR" "$N_BIN"
++  mkdir -p "$N_DIR" "$N_BIN" "$N_VAULT"
+   : > "$N_CALLS"
+   printf 'Me: hello\nRemote 1: hi\n' > "$N_DIR/meeting-2026-01-01-1000.txt"
+   N_TR="$N_DIR/meeting-2026-01-01-1000.txt"
+   # fake agent: logs the call, prints a report; behaviour switched by files in $T
+   cat > "$N_BIN/agent" <<EOS
+ #!/usr/bin/env bash
+ echo "called \$MEETING_NOTES_FILE" >> "$N_CALLS"
+-echo "token-seen \$TRILIUM_MCP_TOKEN" >> "$T/agent.env"
++echo "vault-seen \$NOTES_DIR" >> "$T/agent.env"
+ [ -f "$T/agent-sleep" ] && sleep "\$(cat "$T/agent-sleep")"
+-if [ -f "$T/agent-fail" ]; then echo "boom with \$TRILIUM_MCP_TOKEN" >&2; exit 7; fi
++if [ -f "$T/agent-fail" ]; then echo "boom" >&2; exit 7; fi
+ echo "# Report"
+ echo "Proposed Todoist tasks: none"
+ echo "NOTE_TITLE: Standup 2026-01-01"
+-[ -f "$T/agent-noid" ] || echo "NOTE_ID: abc123"
++mkdir -p "$N_VAULT/work/Meetings"
++printf -- '---\\ndescription: d\\ntags: [meeting]\\nupdated: 2026-01-01\\ntranscript: meeting-2026-01-01-1000.txt\\n---\\n' > "$N_VAULT/work/Meetings/2026-01-01 Standup.md"
++[ -f "$T/agent-noid" ] || echo "NOTE_PATH: $N_VAULT/work/Meetings/2026-01-01 Standup.md"
+ EOS
+   chmod +x "$N_BIN/agent"
+ }
+ 
+ # _n_run [transcript]: run meeting-notes-run with the fake agent; sets N_OUT and N_RC.
+ _n_run() {
+   N_OUT="$(PATH="$N_BIN:$PATH" MEETING_NOTES_DIR="$N_DIR" MEETING_NOTES_CMD="$N_BIN/agent" \
+     MEETING_NOTES_TIMEOUT="${N_TIMEOUT:-20}" TMPDIR="$T" \
+-    TRILIUM_MCP_URL="${N_URL-http://localhost:1}" TRILIUM_MCP_TOKEN="${N_TOK-$_n_TOKEN}" \
++    NOTES_DIR="${N_VAULT_DIR-$N_VAULT}" \
+     "$_n_RUN" "${1:-$N_TR}" 2>&1)"
+   N_RC=$?
+ }
+ 
+ test_notes_run_success() {
+   _n_setup
+   _n_run
+   assert_eq 0 "$N_RC" "success exit code"
+   [ -f "$N_DIR/meeting-2026-01-01-1000.notes-done" ] && ok || fail "marker missing"
+-  assert_contains "$(cat "$N_DIR/meeting-2026-01-01-1000.report.md")" "NOTE_ID: abc123" "report content"
++  assert_contains "$(cat "$N_DIR/meeting-2026-01-01-1000.report.md")" "NOTE_PATH: $N_VAULT/work/Meetings/2026-01-01 Standup.md" "report content"
++  [ -f "$N_VAULT/work/Meetings/2026-01-01 Standup.md" ] && ok || fail "note file missing in vault"
++  assert_contains "$(cat "$N_VAULT/work/Meetings/2026-01-01 Standup.md")" "transcript: meeting-2026-01-01-1000.txt" "frontmatter names the transcript"
+   assert_eq 1 "$(wc -l < "$N_CALLS" | tr -d ' ')" "agent called once"
+   assert_contains "$(cat "$N_DIR/.notes.log")" "done" "log has done"
+-  case "$(cat "$N_DIR/.notes.log")$N_OUT" in *"$_n_TOKEN"*) fail "token leaked" ;; *) ok ;; esac
+ }
+ 
+ test_notes_run_prompt_forbids_todoist() {
+   _n_setup
+   cat > "$N_BIN/agent" <<EOS
+ #!/usr/bin/env bash
+ echo "\$MEETING_NOTES_PROMPT" > "$T/prompt"
+ echo "NOTE_TITLE: t"
+ EOS
+   _n_run
+@@ -72,21 +75,20 @@ test_notes_run_rerun_is_noop() {
+ 
+ test_notes_run_agent_failure() {
+   _n_setup
+   : > "$T/agent-fail"
+   _n_run
+   assert_eq 1 "$N_RC" "failure exit code"
+   [ -e "$N_DIR/meeting-2026-01-01-1000.notes-done" ] && fail "marker must not exist" || ok
+   [ -e "$N_DIR/meeting-2026-01-01-1000.report.md" ] && fail "report must not exist" || ok
+   assert_contains "$(cat "$N_DIR/.notes.log")" "exit code 7" "log has exit code"
+   assert_contains "$(cat "$N_DIR/.notes.log")" "boom" "log has stderr tail"
+-  case "$(cat "$N_DIR/.notes.log")$N_OUT" in *"$_n_TOKEN"*) fail "token leaked" ;; *) ok ;; esac
+   # a retry after the failure is possible
+   rm "$T/agent-fail"
+   _n_run
+   assert_eq 0 "$N_RC" "retry succeeds"
+ }
+ 
+ test_notes_run_timeout() {
+   _n_setup
+   echo 30 > "$T/agent-sleep"
+   N_TIMEOUT=1 _n_run
+@@ -102,89 +104,133 @@ test_notes_run_parallel_lock() {
+   local bg=$!
+   local i=0
+   while [ ! -s "$N_CALLS" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+   _n_run
+   assert_eq 3 "$N_RC" "second run is locked out"
+   wait "$bg"
+   assert_eq 1 "$(wc -l < "$N_CALLS" | tr -d ' ')" "agent called once"
+   [ -f "$N_DIR/meeting-2026-01-01-1000.notes-done" ] && ok || fail "first run finished"
+ }
+ 
+-test_notes_run_missing_env() {
++test_notes_run_missing_vault() {
+   _n_setup
+-  N_TOK="" _n_run
+-  assert_eq 2 "$N_RC" "missing token exit code"
+-  assert_contains "$N_OUT" "TRILIUM_MCP_TOKEN" "names missing variable"
+-  assert_contains "$N_OUT" "INVALID_CONFIG" "explains the symptom"
++  N_VAULT_DIR="$T/no-such-vault" _n_run
++  assert_eq 2 "$N_RC" "missing vault exit code"
++  assert_contains "$N_OUT" "NOTES_DIR" "names NOTES_DIR"
+   assert_eq 0 "$(wc -l < "$N_CALLS" | tr -d ' ')" "agent not called"
+-  N_URL="" N_TOK="" _n_run
+-  assert_contains "$N_OUT" "TRILIUM_MCP_URL, TRILIUM_MCP_TOKEN" "names both"
+-  case "$N_OUT$(cat "$N_DIR/.notes.log")" in *"$_n_TOKEN"*) fail "token leaked" ;; *) ok ;; esac
++  case "$N_OUT" in *TRILIUM*) fail "no Trilium mention expected" ;; *) ok ;; esac
++}
++
++test_notes_run_prompt_targets_vault_and_transcript_check() {
++  _n_setup
++  cat > "$N_BIN/agent" <<EOS
++#!/usr/bin/env bash
++echo "\$MEETING_NOTES_PROMPT" > "$T/prompt"
++echo "NOTE_TITLE: t"
++EOS
++  _n_run
++  assert_contains "$(cat "$T/prompt")" "NOTE_PATH:" "prompt asks for NOTE_PATH"
++  assert_contains "$(cat "$T/prompt")" "$N_VAULT/work/Meetings" "prompt names the meetings folder"
++  case "$(cat "$T/prompt")" in *NOTE_ID*|*Trilium*) fail "stale Trilium wording" ;; *) ok ;; esac
++}
++
++test_notes_run_agent_gets_vault_access_in_default_command() {
++  _n_setup
++  mkdir -p "$T/fakebin"
++  printf '#!/usr/bin/env bash\necho "$*" > "%s"\necho "NOTE_TITLE: t"\n' "$T/claude.args" > "$T/fakebin/claude"
++  chmod +x "$T/fakebin/claude"
++  N_OUT="$(PATH="$T/fakebin:$PATH" MEETING_NOTES_DIR="$N_DIR" MEETING_NOTES_TIMEOUT=20 TMPDIR="$T" \
++    NOTES_DIR="$N_VAULT" "$_n_RUN" "$N_TR" 2>&1)"; N_RC=$?
++  assert_eq 0 "$N_RC" "default command runs"
++  assert_contains "$(cat "$T/claude.args")" "--add-dir $N_VAULT" "vault added as directory"
++  assert_contains "$(cat "$T/claude.args")" "--allowedTools" "file tools allowed"
++  case "$(cat "$T/claude.args")" in *bypass*|*dangerously*) fail "no bypass mode" ;; *) ok ;; esac
++}
++
++test_notes_run_skips_transcript_already_in_vault() {
++  _n_setup
++  mkdir -p "$N_VAULT/work/Meetings"
++  printf -- '---\ndescription: d\ntags: [meeting]\nupdated: 2026-01-01\ntranscript: meeting-2026-01-01-1000.txt\n---\n' > "$N_VAULT/work/Meetings/2026-01-01 Standup.md"
++  cat > "$N_BIN/agent" <<EOS
++#!/usr/bin/env bash
++echo "\$MEETING_NOTES_PROMPT" > "$T/prompt"
++echo "NOTE_TITLE: t"
++EOS
++  _n_run
++  # the agent decides "already processed"; the prompt must tell it where and how to check
++  assert_contains "$(cat "$T/prompt")" "transcript: meeting-2026-01-01-1000.txt" "prompt carries the transcript: check"
++  assert_contains "$(cat "$T/prompt")" "already" "prompt covers already-processed transcripts"
++  assert_contains "$(cat "$T/prompt")" "no pair" "prompt: no NOTE lines when skipped"
++  assert_contains "$(cat "$ROOT/shared/agents/meeting-notes.md")" 'transcript: <filename>' "agent checks the transcript field"
++  # the runner reports a skipped transcript without a NOTE_PATH line and does not fail
++  assert_eq 0 "$N_RC" "skip run succeeds"
++  grep -q '^NOTE_PATH:' "$N_DIR/meeting-2026-01-01-1000.report.md" && fail "skipped transcript must have no NOTE_PATH" || ok
+ }
+ 
+ test_notes_run_usage() {
+   _n_setup
+   _n_run "$N_DIR/nope.txt"
+   assert_eq 2 "$N_RC" "missing transcript"
+ }
+ 
+ test_notes_run_report_without_note_id() {
+   _n_setup
+   : > "$T/agent-noid"
+   _n_run
+   assert_eq 0 "$N_RC" "still success"
+-  assert_contains "$(cat "$N_DIR/.notes.log")" "no NOTE_ID" "warns in log"
++  assert_contains "$(cat "$N_DIR/.notes.log")" "no NOTE_PATH" "warns in log"
+   # notify then sends a notification without link
+   : > "$T/ns.calls"
+   printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "$T/ns.calls" > "$N_BIN/notify-send"
+   chmod +x "$N_BIN/notify-send"
+-  PATH="$N_BIN:$PATH" TRILIUM_URL="http://trilium.example" "$_n_NOTIFY" "$N_DIR/meeting-2026-01-01-1000.report.md"
++  PATH="$N_BIN:$PATH" "$_n_NOTIFY" "$N_DIR/meeting-2026-01-01-1000.report.md"
+   assert_contains "$(cat "$T/ns.calls")" "Notatka gotowa" "notification sent"
+   assert_contains "$(cat "$T/ns.calls")" "Standup 2026-01-01" "title in body"
+   case "$(cat "$T/ns.calls")" in *"http://"*) fail "no link expected" ;; *) ok ;; esac
+ }
+ 
+ _n_notify_fakes() {
+   mkdir -p "$N_BIN"
+   : > "$T/ns.calls"; : > "$T/xo.calls"
+   # $1 = "action" makes the fake notify-send advertise --action and answer "open"
+   cat > "$N_BIN/notify-send" <<EOS
+ #!/usr/bin/env bash
+ case "\$1" in --help) echo "  -A, --action=[NAME=]Text"; exit 0 ;; esac
+ echo "\$*" >> "$T/ns.calls"
+ $( [ "${1:-}" = action ] && echo 'echo open' )
+ EOS
+   printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "$T/xo.calls" > "$N_BIN/xdg-open"
+   chmod +x "$N_BIN/notify-send" "$N_BIN/xdg-open"
+-  printf 'x\nNOTE_TITLE: Planning\nNOTE_ID: id42\n' > "$T/r.report.md"
++  printf 'x\nNOTE_TITLE: Planning\nNOTE_PATH: /v/work/Meetings/2026-01-01 Planning.md\n' > "$T/r.report.md"
+ }
+ 
+-test_notify_link_and_action() {
++test_notify_names_file_and_opens_it() {
+   _n_setup
+   _n_notify_fakes action
+-  PATH="$N_BIN:$PATH" TRILIUM_URL="http://trilium.example/" MEETING_NOTIFY_SYNC=1 "$_n_NOTIFY" "$T/r.report.md"
+-  assert_contains "$(cat "$T/ns.calls")" "http://trilium.example/#root/id42" "link in body"
++  PATH="$N_BIN:$PATH" MEETING_NOTIFY_SYNC=1 "$_n_NOTIFY" "$T/r.report.md"
++  assert_contains "$(cat "$T/ns.calls")" "2026-01-01 Planning.md" "file name in body"
+   assert_contains "$(cat "$T/ns.calls")" "--action" "action passed"
+-  assert_contains "$(cat "$T/xo.calls")" "http://trilium.example/#root/id42" "xdg-open called"
++  assert_contains "$(cat "$T/xo.calls")" "/v/work/Meetings/2026-01-01 Planning.md" "xdg-open opens the file"
+ }
+ 
+ test_notify_without_action_support() {
+   _n_setup
+   _n_notify_fakes
+-  PATH="$N_BIN:$PATH" TRILIUM_URL="http://t" MEETING_NOTIFY_SYNC=1 "$_n_NOTIFY" "$T/r.report.md"
+-  assert_contains "$(cat "$T/ns.calls")" "http://t/#root/id42" "link in body"
++  PATH="$N_BIN:$PATH" MEETING_NOTIFY_SYNC=1 "$_n_NOTIFY" "$T/r.report.md"
++  assert_contains "$(cat "$T/ns.calls")" "2026-01-01 Planning.md" "file name in body"
+   assert_eq "" "$(cat "$T/xo.calls")" "xdg-open not called"
+ }
+ 
+-test_notify_without_trilium_url_or_notify_send() {
++test_notify_without_note_path_or_notify_send() {
+   _n_setup
+   _n_notify_fakes
+-  PATH="$N_BIN:$PATH" TRILIUM_URL="" "$_n_NOTIFY" "$T/r.report.md"
+-  case "$(cat "$T/ns.calls")" in *"#root"*) fail "no link expected" ;; *) ok ;; esac
++  printf 'x\nNOTE_TITLE: Planning\n' > "$T/r.report.md"
++  PATH="$N_BIN:$PATH" "$_n_NOTIFY" "$T/r.report.md"
++  case "$(cat "$T/ns.calls")" in *".md"*) fail "no file expected" ;; *) ok ;; esac
+   assert_contains "$(cat "$T/ns.calls")" "Planning" "title only"
+   # no notify-send at all: silent, exit 0 (restricted PATH keeps the real one out)
+   rm "$N_BIN/notify-send"
+   local out rc
+   out="$(PATH="$N_BIN:/usr/bin:/bin" "$_n_NOTIFY" "$T/r.report.md" 2>&1)"; rc=$?
+   assert_eq 0 "$rc" "silent skip exit code"
+   assert_eq "" "$out" "no output"
+ }
+diff --git a/tools/bin/meeting-notes-run b/tools/bin/meeting-notes-run
+index 07a6b3b..a57c717 100755
+--- a/tools/bin/meeting-notes-run
++++ b/tools/bin/meeting-notes-run
+@@ -1,70 +1,71 @@
+ #!/usr/bin/env bash
+ # meeting-notes-run <transcript.txt>: run the meeting-notes agent on one transcript.
+ #
+ # Writes meeting-X.report.md next to the transcript and, only on success, the marker
+ # meeting-X.notes-done. A second run for the same transcript does nothing (exit 0).
+ # The agent must NOT create Todoist tasks; it returns proposals in its report, and the
+-# last report lines are `NOTE_TITLE: ...` / `NOTE_ID: ...` (read by meeting-notify).
++# last report lines are `NOTE_TITLE: ...` / `NOTE_PATH: ...` (read by meeting-notify).
++# The agent writes the note as a Markdown file in the vault, under work/Meetings/.
+ #
+ # Environment:
+ #   MEETING_NOTES_CMD      command run with `bash -c`; see DEFAULT_CMD below. It gets the
+ #                          prompt in $MEETING_NOTES_PROMPT and the path in $MEETING_NOTES_FILE,
+ #                          and must print its report on stdout.
+ #   MEETING_NOTES_TIMEOUT  seconds before the agent is killed (default 900)
+ #   MEETING_NOTES_DIR      transcript dir, holds .notes.log (default ~/notes)
+-#   TRILIUM_MCP_URL, TRILIUM_MCP_TOKEN
+-#                          required (only checked, values are never printed). When they are
+-#                          empty the Trilium MCP server fails with INVALID_CONFIG.
++#   NOTES_DIR              the notes vault (default ~/Notes); it must exist. The agent gets
++#                          write access to it; notes go to $NOTES_DIR/work/Meetings/.
+ # Exit codes: 0 done or already done, 1 agent failed or timed out (no marker),
+ #             2 usage or missing config, 3 another run holds the lock for this transcript.
+ set -u
+ 
+ # --- TO VERIFY ON UBUNTU (`claude --help`): the flags are NOT confirmed. -------------
+ # Open points: how to select the agent (`--agent meeting-notes`? or put "use the
+-# meeting-notes agent" in the prompt), how to allow the Trilium MCP tools without a
+-# prompt (`--allowedTools "mcp__trilium__*"`? `--permission-mode`?), and `-p` output
++# meeting-notes agent" in the prompt), whether `--add-dir` plus `--allowedTools` is
++# enough for the file tools to work without a prompt, and `-p` output
+ # format. Change only this line, or set MEETING_NOTES_CMD (e.g. in the EnvironmentFile).
+-DEFAULT_CMD='claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes'
++# The vault and the transcript folder are added as directories; only the file tools are allowed.
++DEFAULT_CMD='claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Write Edit Glob Grep'
+ # --------------------------------------------------------------------------------------
+ 
+-PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: create the Trilium meeting note. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_ID: <Trilium note id>".'
++PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: write the meeting note as a Markdown file in %s/work/Meetings. First check whether a note there already has the frontmatter line "transcript: %s"; if so, the transcript is already processed: write no note, say so in the report and output no pair of NOTE lines. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_PATH: <absolute path of the note file>".'
+ 
+ transcript="${1:-}"
+ if [ -z "$transcript" ] || [ ! -f "$transcript" ]; then
+   echo "usage: meeting-notes-run <transcript.txt>" >&2
+   exit 2
+ fi
+ tdir="$(cd "$(dirname "$transcript")" && pwd -P)"
+ base="$(basename "$transcript")"
+ stem="${base%.txt}"
+ transcript="$tdir/$base"
+ marker="$tdir/$stem.notes-done"
+ report="$tdir/$stem.report.md"
+-NOTES_DIR="${MEETING_NOTES_DIR:-$HOME/notes}"
+-mkdir -p "$NOTES_DIR" 2>/dev/null
+-LOG="$NOTES_DIR/.notes.log"
++MDIR="${MEETING_NOTES_DIR:-$HOME/notes}"
++mkdir -p "$MDIR" 2>/dev/null
++LOG="$MDIR/.notes.log"
+ TIMEOUT="${MEETING_NOTES_TIMEOUT:-900}"
+ CMD="${MEETING_NOTES_CMD:-$DEFAULT_CMD}"
+ 
+ log() { printf '%s %s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$stem" "$*" >> "$LOG" 2>/dev/null; }
+ say() { printf '%s\n' "$*" >&2; log "$*"; }
+ 
+ [ -e "$marker" ] && { log "already done, skipping"; exit 0; }
+ 
+-missing=""
+-[ -n "${TRILIUM_MCP_URL:-}" ] || missing="TRILIUM_MCP_URL"
+-[ -n "${TRILIUM_MCP_TOKEN:-}" ] || missing="${missing:+$missing, }TRILIUM_MCP_TOKEN"
+-if [ -n "$missing" ]; then
+-  say "missing or empty environment variable(s): $missing. The Trilium MCP server would fail with INVALID_CONFIG. Set them in the daemon's EnvironmentFile (e.g. ~/.config/meeting/env, chmod 600)."
++NOTES_DIR="${NOTES_DIR:-$HOME/Notes}"
++if [ ! -d "$NOTES_DIR" ]; then
++  say "the notes vault does not exist: $NOTES_DIR. Set NOTES_DIR to the vault directory (default ~/Notes)."
+   exit 2
+ fi
++NOTES_DIR="$(cd "$NOTES_DIR" && pwd -P)"
++mkdir -p "$NOTES_DIR/work/Meetings" 2>/dev/null || { say "cannot create $NOTES_DIR/work/Meetings"; exit 2; }
+ 
+ # --- lock (flock, or an mkdir lock when flock is missing, e.g. macOS) ------------------
+ lockbase="$tdir/.$stem.notes-lock"
+ lockdir=""
+ if command -v flock >/dev/null 2>&1; then
+   exec 9>"$lockbase"
+   flock -n 9 || { say "another run holds the lock, exiting"; exit 3; }
+ else
+   lockdir="$lockbase.d"
+   if ! mkdir "$lockdir" 2>/dev/null; then
+@@ -81,53 +82,52 @@ fi
+ tmp_out="$(mktemp "${TMPDIR:-/tmp}/notes-run.out.XXXXXX")"
+ tmp_err="$(mktemp "${TMPDIR:-/tmp}/notes-run.err.XXXXXX")"
+ cleanup() { rm -f "$tmp_out" "$tmp_err"; [ -n "$lockdir" ] && rm -rf "$lockdir"; }
+ trap cleanup EXIT
+ trap 'exit 130' INT TERM
+ 
+ [ -e "$marker" ] && { log "already done, skipping"; exit 0; }   # finished while we waited
+ 
+ # --- run the agent with a time limit ---------------------------------------------------
+ # shellcheck disable=SC2059
+-MEETING_NOTES_PROMPT="$(printf "$PROMPT_TEMPLATE" "$transcript")"
++MEETING_NOTES_PROMPT="$(printf "$PROMPT_TEMPLATE" "$transcript" "$NOTES_DIR" "$base")"
+ MEETING_NOTES_FILE="$transcript"
+-export MEETING_NOTES_PROMPT MEETING_NOTES_FILE
++MEETING_NOTES_TDIR="$tdir"
++export MEETING_NOTES_PROMPT MEETING_NOTES_FILE MEETING_NOTES_TDIR NOTES_DIR
+ log "start (timeout ${TIMEOUT}s)"
+ 
+ rc=0
+ if command -v timeout >/dev/null 2>&1; then
+   timeout "$TIMEOUT" bash -c "$CMD" > "$tmp_out" 2> "$tmp_err" < /dev/null
+   rc=$?
+ else
+   bash -c "$CMD" > "$tmp_out" 2> "$tmp_err" < /dev/null &
+   pid=$!
+   ( sleep "$TIMEOUT"; pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+   watcher=$!
+   wait "$pid"; rc=$?
+   kill "$watcher" 2>/dev/null; pkill -P "$watcher" 2>/dev/null
+   wait "$watcher" 2>/dev/null
+   # a killed command reports 143 (TERM); only call it a timeout if the limit was reached
+   [ "$rc" = 143 ] && rc=124
+ fi
+ 
+-# log the tail of stderr, with the token masked
+ errtail="$(tail -n 20 "$tmp_err" | tr -d '\r')"
+-errtail="${errtail//"${TRILIUM_MCP_TOKEN}"/***}"
+ 
+ if [ "$rc" != 0 ]; then
+   if [ "$rc" = 124 ]; then say "agent timed out after ${TIMEOUT}s, no marker written"
+   else say "agent failed with exit code $rc, no marker written"; fi
+   [ -n "$errtail" ] && printf '%s\n' "$errtail" | sed 's/^/  stderr: /' >> "$LOG"
+   exit 1
+ fi
+ if [ ! -s "$tmp_out" ]; then
+   say "agent produced an empty report, no marker written"
+   [ -n "$errtail" ] && printf '%s\n' "$errtail" | sed 's/^/  stderr: /' >> "$LOG"
+   exit 1
+ fi
+ 
+ cp "$tmp_out" "$report.part" && mv "$report.part" "$report" && : > "$marker" || { say "cannot write report or marker"; exit 1; }
+-if ! grep -q '^NOTE_ID:' "$report"; then
+-  log "warning: report has no NOTE_ID line"
++if ! grep -q '^NOTE_PATH:' "$report"; then
++  log "warning: report has no NOTE_PATH line"
+ fi
+ log "done, report $report"
+ exit 0
+diff --git a/tools/bin/meeting-notify b/tools/bin/meeting-notify
+index 3882132..ebb80db 100755
+--- a/tools/bin/meeting-notify
++++ b/tools/bin/meeting-notify
+@@ -1,38 +1,35 @@
+ #!/usr/bin/env bash
+ # meeting-notify <report.md>: desktop notification "Notatka gotowa" after meeting-notes-run.
+ #
+-# Reads the last NOTE_TITLE: and NOTE_ID: lines of the report (contract K6) and builds the
+-# link ${TRILIUM_URL}/#root/<NOTE_ID> (TRILIUM_URL = the Trilium web UI address, NOT
+-# TRILIUM_MCP_URL; the /#root/<id> form is not verified on the real server). Without
+-# TRILIUM_URL or NOTE_ID the notification has no link. No notify-send (macOS) = silent skip.
+-# When notify-send supports --action, a "open" button runs xdg-open in the background,
++# Reads the last NOTE_TITLE: and NOTE_PATH: lines of the report (contract K6). The body names
++# the note's file; the "open" action opens that file with xdg-open. Without NOTE_PATH the
++# notification has the title only. No notify-send (macOS) = silent skip.
++# When notify-send supports --action, an "open" button runs xdg-open in the background,
+ # with a time limit (MEETING_NOTIFY_WAIT, default 60 s), so the caller is never blocked.
+ # Under systemd --user, notify-send needs DBUS_SESSION_BUS_ADDRESS; verify on Ubuntu.
+ # MEETING_NOTIFY_SYNC=1 waits for that background part (for tests). Always exits 0.
+ set -u
+ report="${1:-}"
+ [ -n "$report" ] && [ -f "$report" ] || { echo "usage: meeting-notify <report.md>" >&2; exit 0; }
+ command -v notify-send >/dev/null 2>&1 || exit 0
+ 
+ last() { grep "^$1:" "$report" | tail -n 1 | sed -e "s/^$1:[[:space:]]*//" -e 's/[[:space:]]*$//'; }
+ title="$(last NOTE_TITLE)"
+-id="$(last NOTE_ID)"
++path="$(last NOTE_PATH)"
+ [ -n "$title" ] || title="$(basename "$report" .report.md)"
+ 
+ link=""
+-if [ -n "${TRILIUM_URL:-}" ] && [ -n "$id" ]; then
+-  link="${TRILIUM_URL%/}/#root/$id"
+-fi
++[ -n "$path" ] && link="$path"
+ body="$title"
+ [ -n "$link" ] && body="$title
+-$link"
++$(basename "$link")"
+ 
+ wait_s="${MEETING_NOTIFY_WAIT:-60}"
+ if [ -n "$link" ] && command -v xdg-open >/dev/null 2>&1 \
+    && notify-send --help 2>&1 | grep -q -- '--action'; then
+   (
+     if command -v timeout >/dev/null 2>&1; then
+       choice="$(timeout "$wait_s" notify-send --action=open=Open --wait "Notatka gotowa" "$body" 2>/dev/null)"
+     else
+       choice="$(notify-send --action=open=Open --wait "Notatka gotowa" "$body" 2>/dev/null)"
+     fi

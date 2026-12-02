@@ -1,0 +1,136 @@
+# Review package: 2087c3a..HEAD
+
+## Commits
+35d7fd3 fix(guard): allow the notes vault without opening .git or symlink targets
+
+## Files changed
+ shared/agent-guard/policy.json  |  3 ++-
+ tests/test_agent_guard_paths.sh | 38 +++++++++++++++++++++++++++++++++-----
+ tools/lib/agent_guard/rules.py  | 14 +++++++++++---
+ 3 files changed, 46 insertions(+), 9 deletions(-)
+
+## Diff
+diff --git a/shared/agent-guard/policy.json b/shared/agent-guard/policy.json
+index 1356237..16739e7 100644
+--- a/shared/agent-guard/policy.json
++++ b/shared/agent-guard/policy.json
+@@ -81,21 +81,22 @@
+       {"verb": "reflog", "sub": ["expire"], "reason": "git reflog expire removes recovery points"},
+       {"verb": "gc", "argPrefixes": ["--prune"], "reason": "git gc --prune deletes unreachable objects"}
+     ]
+   },
+   "protectedPaths": ["~/.ssh", "~/.aws", "~/.claude", "~/.config", "~/.zshrc", "~/.zshenv", "~/.zprofile", "~/.bashrc", "~/.bash_profile", "~/.profile"],
+   "aiSetup": {
+     "rule": "ai-setup",
+     "reason": "change the AI setup in the ai-setup repo",
+     "paths": ["~/.claude", "~/.config/opencode"]
+   },
+-  "writeAllowed": ["~/Notes/memory", "~/Notes/work/memory"],
++  "writeAllowed": ["~/Notes"],
++  "writeAllowedExcept": ["~/Notes/.git", "~/Notes/.obsidian"],
+   "secretPaths": ["~/.ssh/id_*", "~/.aws/credentials", "**/.env", "**/.env.*"],
+   "secretExcept": ["*.pub", "*.example", "*.sample", "*.template"],
+   "secretSafeTools": ["ls", "stat", "chmod", "chown", "test", "[", "[[", "cd", "pushd", "rm", "unlink", "touch", "echo", "printf", "ssh", "ssh-add", "ssh-keygen", "git add", "git check-ignore"],
+   "pathTools": {"read": "read", "write": "write", "edit": "edit", "multiedit": "edit", "notebookedit": "edit"},
+   "fileRules": {
+     "rule": "file-destructive",
+     "destructive": {
+       "rm": [],
+       "rmdir": [],
+       "shred": ["-n", "--iterations", "-s", "--size", "--random-source"],
+diff --git a/tests/test_agent_guard_paths.sh b/tests/test_agent_guard_paths.sh
+index efa39ba..851b1d4 100644
+--- a/tests/test_agent_guard_paths.sh
++++ b/tests/test_agent_guard_paths.sh
+@@ -166,19 +166,47 @@ test_ag_paths_tmp_script_not_in_project() {
+   ag_path_setup
+   local T="$AG_T"
+   assert_eq ask "$(ag_pcheck "bash \"$T/tmp/x.sh\"" | cut -f1)" "script in TMPDIR"
+   assert_eq tmp-script "$(ag_pcheck 'sh $TMPDIR/x.sh' | cut -f2)" "tmp-script rule id"
+   assert_eq none "$(ag_pcheck 'bash ./deploy.sh' | cut -f1)" "project script"
+   rm -rf "$T"
+ }
+ 
+ test_agent_guard_paths_allow_vault_writes() {
+   ag_path_setup
+-  local T="$AG_T" r
+-  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/work/memory"
+-  for r in 'Write ~/Notes/memory/x.md' 'Edit ~/Notes/work/memory/x.md' 'Write ~/Notes/memory/y/z.md'; do
+-    set -- $r
+-    assert_eq none "$(ag_ppath "$1" "$2" | cut -f1)" "vault write allowed: $2"
++  local T="$AG_T" f
++  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/work/memory" "$T/home/Notes/notes" "$T/home/Notes/Programming Languages"
++  for f in '~/Notes/notes/x.md' '~/Notes/Cloud/AWS/x.md' '~/Notes/memory/x.md' '~/Notes/work/memory/x.md' '~/Notes/Programming Languages/c sharp.md'; do
++    assert_eq none "$(ag_ppath Write "$f" | cut -f1)" "vault write allowed: $f"
+   done
++  assert_eq none "$(ag_ppath Edit '~/Notes/work/memory/x.md' | cut -f1)" "Edit allowed"
+   assert_eq ask "$(ag_ppath Write '~/.zshrc' | cut -f1)" "protected paths still ask"
+   rm -rf "$T"
+ }
++
++test_agent_guard_paths_vault_exclusions_and_lookalikes_ask() {
++  ag_path_setup
++  local T="$AG_T" f
++  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/.git/hooks" "$T/home/Notes2" "$T/home/NotesX"
++  for f in '~/Notes/.git/hooks/post-commit' '~/Notes/.git/config' '~/Notes/.obsidian/plugins/x/main.js' \
++           '~/Notes/memory/../.git/config' '~/Notes2/x.md' '~/NotesX/y.md' '~/Notes/../foo.txt'; do
++    assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault write asks: $f"
++  done
++  rm -rf "$T"
++}
++
++test_agent_guard_paths_symlinked_vault_entries_do_not_widen() {
++  ag_path_setup
++  local T="$AG_T"
++  mkdir -p "$T/home/Notes" "$T/outside/etc" "$T/home/Notes/.git"
++  ln -s "$T/outside/etc" "$T/home/Notes/memory"
++  assert_eq ask "$(ag_ppath Write "$T/outside/etc/hosts" | cut -f1)" "target of a symlinked memory dir"
++  assert_eq ask "$(ag_ppath Write '~/Notes/memory/hosts' | cut -f1)" "write through the symlink leaves the vault"
++  rm "$T/home/Notes/memory"; ln -s "$T/home" "$T/home/Notes/memory"
++  assert_eq ask "$(ag_ppath Write '~/foo.txt' | cut -f1)" "memory -> HOME does not allow HOME"
++  assert_eq ask "$(ag_ppath Write '~/bin/agent-guard' | cut -f1)" "memory -> HOME does not allow ~/bin"
++  rm "$T/home/Notes/memory"; ln -s "$T/home/Notes/.git" "$T/home/Notes/memory"
++  assert_eq ask "$(ag_ppath Write '~/Notes/memory/config' | cut -f1)" "symlink into .git asks"
++  rm "$T/home/Notes/memory"; rm -rf "$T/home/Notes"; ln -s "$T/outside" "$T/home/Notes"
++  assert_eq ask "$(ag_ppath Write '~/Notes/x.md' | cut -f1)" "vault root symlinked outside its parent"
++  rm -rf "$T"
++}
+diff --git a/tools/lib/agent_guard/rules.py b/tools/lib/agent_guard/rules.py
+index ffcd256..71d1eba 100644
+--- a/tools/lib/agent_guard/rules.py
++++ b/tools/lib/agent_guard/rules.py
+@@ -313,23 +313,31 @@ def _is_secret(path: str, policy: dict, ctx: Ctx) -> bool:
+         if any(fnmatch.fnmatchcase(os.path.basename(form), e) for e in policy.get("secretExcept", [])):
+             continue
+         for pat in policy.get("secretPaths", []):
+             glob = "*/" + pat[3:] if pat.startswith("**/") else _expand_home(pat, ctx)
+             if fnmatch.fnmatchcase(form, glob):
+                 return True
+     return False
+ 
+ 
+ def _write_allowed(path: str, policy: dict, ctx: Ctx) -> bool:
+-    """True when the real path sits under a policy writeAllowed root (symlinks cannot escape)."""
+-    roots = [_real(_lex(_expand_home(p, ctx))) for p in policy.get("writeAllowed", [])]
+-    return any(_under(_real(path), r) for r in roots)
++    """True when the path is lexically and really under a writeAllowed root and not under a
++    writeAllowedExcept path. A root that resolves outside its own parent widens nothing."""
++    if _in_any(path, policy.get("writeAllowedExcept", []), ctx):
++        return False
++    for pat in policy.get("writeAllowed", []):
++        root = _lex(_expand_home(pat, ctx))
++        if not _under(_real(root), _real(os.path.dirname(root))):
++            continue
++        if _under(_lex(path), root) and _under(_real(path), _real(root)):
++            return True
++    return False
+ 
+ 
+ def _outside(path: str, ctx: Ctx) -> bool:
+     roots = [r for r in [ctx.project_dir] + list(ctx.tmp_roots) if r]
+     return not any(_under(_real(path), _real(r)) for r in roots)
+ 
+ 
+ def _protected(path: Optional[str], policy: dict, ctx: Ctx) -> Decision:
+     """ai-setup or protected-path ask for a resolved path; none otherwise."""
+     if path is None:

@@ -1,0 +1,296 @@
+# Review package: 48839bd..HEAD
+
+## Commits
+2087c3a feat(claude): register notes hooks
+
+## Files changed
+ claude/settings.json              | 36 ++++++++++++++++++++++++++++++++++++
+ shared/agent-guard/policy.json    |  1 +
+ tests/test_agent_guard_install.sh | 13 +++++++++++--
+ tests/test_agent_guard_paths.sh   | 12 ++++++++++++
+ tests/test_layout.sh              | 16 ++++++++++++++++
+ tools/lib/agent_guard/rules.py    |  8 +++++++-
+ 6 files changed, 83 insertions(+), 3 deletions(-)
+
+## Diff
+diff --git a/claude/settings.json b/claude/settings.json
+index 447e946..2edd396 100644
+--- a/claude/settings.json
++++ b/claude/settings.json
+@@ -50,20 +50,23 @@
+       "Bash(git switch -f:*)",
+       "Bash(git switch --discard-changes:*)",
+       "Bash(rm -fr:*)",
+       "Bash(rm -r -f:*)",
+       "Bash(rm --recursive --force:*)",
+       "Bash(git push --force-with-lease:*)",
+       "Bash(git commit -a:*)",
+       "Bash(git commit --amend:*)",
+       "Bash(git commit --no-verify:*)"
+     ],
++    "additionalDirectories": [
++      "~/Notes"
++    ],
+     "defaultMode": "auto"
+   },
+   "model": "sonnet",
+   "skillOverrides": {
+     "brainstorming": "off",
+     "context7-mcp": "off",
+     "diagnose": "off",
+     "find-skills": "off",
+     "tdd": "off",
+     "to-issues": "off",
+@@ -87,20 +90,53 @@
+     "SessionStart": [
+       {
+         "matcher": "^(startup|resume|clear|compact|fork)$",
+         "hooks": [
+           {
+             "type": "command",
+             "command": "bash '/home/bbratus@atsi.zab/.claude/hooks/herdr-agent-state.sh' session",
+             "timeout": 10
+           }
+         ]
++      },
++      {
++        "matcher": "^(startup|resume|clear|compact|fork)$",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "\"$HOME/bin/notes-hook\" claude session-start",
++            "timeout": 30
++          }
++        ]
++      }
++    ],
++    "PostToolUse": [
++      {
++        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "\"$HOME/bin/notes-hook\" claude post-tool",
++            "timeout": 10
++          }
++        ]
++      }
++    ],
++    "Stop": [
++      {
++        "hooks": [
++          {
++            "type": "command",
++            "command": "\"$HOME/bin/notes-hook\" claude stop",
++            "timeout": 10
++          }
++        ]
+       }
+     ]
+   },
+   "enabledPlugins": {
+     "superpowers@claude-plugins-official": true,
+     "frontend-design@claude-plugins-official": true,
+     "context7@claude-plugins-official": true
+   },
+   "effortLevel": "high",
+   "tui": "fullscreen",
+diff --git a/shared/agent-guard/policy.json b/shared/agent-guard/policy.json
+index 393c78d..1356237 100644
+--- a/shared/agent-guard/policy.json
++++ b/shared/agent-guard/policy.json
+@@ -81,20 +81,21 @@
+       {"verb": "reflog", "sub": ["expire"], "reason": "git reflog expire removes recovery points"},
+       {"verb": "gc", "argPrefixes": ["--prune"], "reason": "git gc --prune deletes unreachable objects"}
+     ]
+   },
+   "protectedPaths": ["~/.ssh", "~/.aws", "~/.claude", "~/.config", "~/.zshrc", "~/.zshenv", "~/.zprofile", "~/.bashrc", "~/.bash_profile", "~/.profile"],
+   "aiSetup": {
+     "rule": "ai-setup",
+     "reason": "change the AI setup in the ai-setup repo",
+     "paths": ["~/.claude", "~/.config/opencode"]
+   },
++  "writeAllowed": ["~/Notes/memory", "~/Notes/work/memory"],
+   "secretPaths": ["~/.ssh/id_*", "~/.aws/credentials", "**/.env", "**/.env.*"],
+   "secretExcept": ["*.pub", "*.example", "*.sample", "*.template"],
+   "secretSafeTools": ["ls", "stat", "chmod", "chown", "test", "[", "[[", "cd", "pushd", "rm", "unlink", "touch", "echo", "printf", "ssh", "ssh-add", "ssh-keygen", "git add", "git check-ignore"],
+   "pathTools": {"read": "read", "write": "write", "edit": "edit", "multiedit": "edit", "notebookedit": "edit"},
+   "fileRules": {
+     "rule": "file-destructive",
+     "destructive": {
+       "rm": [],
+       "rmdir": [],
+       "shred": ["-n", "--iterations", "-s", "--size", "--random-source"],
+diff --git a/tests/test_agent_guard_install.sh b/tests/test_agent_guard_install.sh
+index 44fd23d..d96033b 100644
+--- a/tests/test_agent_guard_install.sh
++++ b/tests/test_agent_guard_install.sh
+@@ -7,21 +7,21 @@ test_ag_install_links_policy_binary_and_plugin() {
+   assert_link "$HOME/.config/agent-guard/policy.json" "$REPO/shared/agent-guard/policy.json"
+   assert_link "$HOME/bin/agent-guard" "$REPO/tools/bin/agent-guard"
+   assert_link "$HOME/.config/opencode/plugins/agent-guard" "$REPO/opencode/plugins/agent-guard"
+ }
+ 
+ test_ag_install_settings_register_the_pretooluse_hook() {
+   local cmd='"$HOME/bin/agent-guard" claude'
+   if jq -e --arg c "$cmd" '.hooks.PreToolUse | map(select(.matcher == "Bash|Write|Edit|MultiEdit|NotebookEdit")
+       | .hooks[] | select(.type == "command" and .command == $c and .onFailure == "block")) | length == 1' \
+       "$REPO/claude/settings.json" >/dev/null; then ok; else fail "PreToolUse guard hook missing or wrong"; fi
+-  if jq -e '.hooks.SessionStart | length == 1' "$REPO/claude/settings.json" >/dev/null; then ok; else fail "SessionStart hook lost"; fi
++  if jq -e '.hooks.SessionStart | length == 2' "$REPO/claude/settings.json" >/dev/null; then ok; else fail "SessionStart hook lost"; fi
+ }
+ 
+ test_ag_install_overlay_policy_is_merged() {
+   OV="$T/guard overlay"
+   mkdir -p "$OV/shared/agent-guard"
+   printf '{"dbClients":["clickhouse-client"]}\n' > "$OV/shared/agent-guard/policy.json"
+   export AI_SETUP_OVERLAY="$OV"
+   run_install
+   assert_eq 0 "$RC" "install exits 0"
+   assert_file "$HOME/.config/agent-guard/policy.json"
+@@ -46,21 +46,30 @@ test_ag_install_uninstall_removes_policy_and_plugin_links() {
+ 
+ test_ag_install_no_guard_leaves_the_guard_out() {
+   run_install --no-guard
+   assert_eq 0 "$RC" "install exits 0"
+   assert_missing "$HOME/bin/agent-guard"
+   assert_missing "$HOME/.config/agent-guard/policy.json"
+   assert_missing "$HOME/.config/opencode/plugins/agent-guard"
+   assert_file "$HOME/.claude/settings.json"
+   if [ -L "$HOME/.claude/settings.json" ]; then fail "settings.json should be a generated file"; else ok; fi
+   if jq -e '(.hooks.PreToolUse // []) | length == 0' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "guard hook still in settings.json"; fi
+-  if jq -e '.hooks.SessionStart | length == 1' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "other hooks lost"; fi
++  if jq -e '.hooks.SessionStart | length == 2' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "other hooks lost"; fi
++}
++
++test_ag_install_no_guard_keeps_the_notes_hooks() {
++  run_install --no-guard
++  assert_eq 0 "$RC" "install exits 0"
++  if jq -e '([.hooks.SessionStart[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude session-start") != null)
++      and ([.hooks.PostToolUse[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude post-tool") != null)
++      and ([.hooks.Stop[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude stop") != null)
++      and (.permissions.additionalDirectories | index("~/Notes") != null)' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "notes hooks lost in the no-guard copy"; fi
+ }
+ 
+ test_ag_install_no_guard_removes_an_installed_guard_and_guard_restores_it() {
+   run_install
+   assert_link "$HOME/bin/agent-guard" "$REPO/tools/bin/agent-guard"
+   run_install --no-guard
+   assert_missing "$HOME/bin/agent-guard"
+   assert_missing "$HOME/.config/agent-guard/policy.json"
+   assert_missing "$HOME/.config/opencode/plugins/agent-guard"
+   run_install --guard
+diff --git a/tests/test_agent_guard_paths.sh b/tests/test_agent_guard_paths.sh
+index 191ba59..efa39ba 100644
+--- a/tests/test_agent_guard_paths.sh
++++ b/tests/test_agent_guard_paths.sh
+@@ -163,10 +163,22 @@ test_ag_paths_writers_and_secret_globs() {
+ }
+ 
+ test_ag_paths_tmp_script_not_in_project() {
+   ag_path_setup
+   local T="$AG_T"
+   assert_eq ask "$(ag_pcheck "bash \"$T/tmp/x.sh\"" | cut -f1)" "script in TMPDIR"
+   assert_eq tmp-script "$(ag_pcheck 'sh $TMPDIR/x.sh' | cut -f2)" "tmp-script rule id"
+   assert_eq none "$(ag_pcheck 'bash ./deploy.sh' | cut -f1)" "project script"
+   rm -rf "$T"
+ }
++
++test_agent_guard_paths_allow_vault_writes() {
++  ag_path_setup
++  local T="$AG_T" r
++  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/work/memory"
++  for r in 'Write ~/Notes/memory/x.md' 'Edit ~/Notes/work/memory/x.md' 'Write ~/Notes/memory/y/z.md'; do
++    set -- $r
++    assert_eq none "$(ag_ppath "$1" "$2" | cut -f1)" "vault write allowed: $2"
++  done
++  assert_eq ask "$(ag_ppath Write '~/.zshrc' | cut -f1)" "protected paths still ask"
++  rm -rf "$T"
++}
+diff --git a/tests/test_layout.sh b/tests/test_layout.sh
+index 1c33088..7d45cc6 100644
+--- a/tests/test_layout.sh
++++ b/tests/test_layout.sh
+@@ -27,20 +27,36 @@ test_layout_gitignore_covers_private_files() {
+ }
+ 
+ test_layout_settings_declare_defaults_and_plugins() {
+   local s="$ROOT/claude/settings.json" p
+   if jq -e '.tui == "fullscreen"' "$s" >/dev/null; then ok; else fail "tui not set"; fi
+   for p in superpowers frontend-design context7; do
+     if jq -e --arg p "$p@claude-plugins-official" '.enabledPlugins[$p] == true' "$s" >/dev/null; then ok; else fail "plugin $p not enabled"; fi
+   done
+ }
+ 
++test_layout_settings_register_notes_hooks() {
++  local s="$ROOT/claude/settings.json"
++  if jq -e '[.hooks.SessionStart[] | select(.matcher == "^(startup|resume|clear|compact|fork)$") | .hooks[]
++      | select(.command == "\"$HOME/bin/notes-hook\" claude session-start" and .timeout == 30 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes SessionStart hook missing or wrong"; fi
++  if jq -e '[.hooks.PostToolUse[] | select(.matcher == "Write|Edit|MultiEdit|NotebookEdit") | .hooks[]
++      | select(.command == "\"$HOME/bin/notes-hook\" claude post-tool" and .timeout == 10 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes PostToolUse hook missing or wrong"; fi
++  if jq -e '[.hooks.Stop[].hooks[]
++      | select(.command == "\"$HOME/bin/notes-hook\" claude stop" and .timeout == 10 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes Stop hook missing or wrong"; fi
++  if jq -e '[.hooks.PreToolUse[].hooks[] | select(.command == "\"$HOME/bin/agent-guard\" claude" and .onFailure == "block")] | length == 1' "$s" >/dev/null; then ok; else fail "guard PreToolUse hook lost"; fi
++  if jq -e '[.hooks.SessionStart[].hooks[] | select(.command | contains("herdr-agent-state.sh"))] | length == 1' "$s" >/dev/null; then ok; else fail "herdr SessionStart hook lost"; fi
++}
++
++test_layout_settings_allow_notes_directory() {
++  if jq -e '.permissions.additionalDirectories | index("~/Notes") != null' "$ROOT/claude/settings.json" >/dev/null; then ok; else fail "~/Notes not in additionalDirectories"; fi
++}
++
+ test_layout_settings_deny_dangerous_commands() {
+   local s="$ROOT/claude/settings.json" r
+   for r in 'Read(**/.env)' 'Read(**/.env.*)' 'Bash(git push --force:*)' 'Bash(git push -f:*)' \
+            'Bash(git reset --hard:*)' 'Bash(rm -rf:*)' 'Bash(sudo:*)' 'Read(~/.ssh/**)' 'Read(~/.aws/**)' \
+            'Bash(git diff --output:*)' 'Bash(git log --output:*)' 'Bash(git show --output:*)' \
+            'Bash(git switch -f:*)' 'Bash(git switch --discard-changes:*)' \
+            'Bash(rm -fr:*)' 'Bash(rm -r -f:*)' 'Bash(rm --recursive --force:*)' 'Bash(git push --force-with-lease:*)' \
+            'Bash(git commit -a:*)' 'Bash(git commit --amend:*)' 'Bash(git commit --no-verify:*)'; do
+     if jq -e --arg r "$r" '.permissions.deny | index($r) != null' "$s" >/dev/null; then ok; else fail "deny missing $r"; fi
+   done
+diff --git a/tools/lib/agent_guard/rules.py b/tools/lib/agent_guard/rules.py
+index 461d74f..ffcd256 100644
+--- a/tools/lib/agent_guard/rules.py
++++ b/tools/lib/agent_guard/rules.py
+@@ -312,20 +312,26 @@ def _is_secret(path: str, policy: dict, ctx: Ctx) -> bool:
+     for form in _forms(path):
+         if any(fnmatch.fnmatchcase(os.path.basename(form), e) for e in policy.get("secretExcept", [])):
+             continue
+         for pat in policy.get("secretPaths", []):
+             glob = "*/" + pat[3:] if pat.startswith("**/") else _expand_home(pat, ctx)
+             if fnmatch.fnmatchcase(form, glob):
+                 return True
+     return False
+ 
+ 
++def _write_allowed(path: str, policy: dict, ctx: Ctx) -> bool:
++    """True when the real path sits under a policy writeAllowed root (symlinks cannot escape)."""
++    roots = [_real(_lex(_expand_home(p, ctx))) for p in policy.get("writeAllowed", [])]
++    return any(_under(_real(path), r) for r in roots)
++
++
+ def _outside(path: str, ctx: Ctx) -> bool:
+     roots = [r for r in [ctx.project_dir] + list(ctx.tmp_roots) if r]
+     return not any(_under(_real(path), _real(r)) for r in roots)
+ 
+ 
+ def _protected(path: Optional[str], policy: dict, ctx: Ctx) -> Decision:
+     """ai-setup or protected-path ask for a resolved path; none otherwise."""
+     if path is None:
+         return Decision()
+     ai = policy.get("aiSetup", {})
+@@ -685,13 +691,13 @@ def decide_path(tool: str, path: str, policy: dict, ctx: Ctx) -> Decision:
+         if kind == "read":
+             return Decision()
+         return _ask("protected-path", "%s path %s is dynamic or cannot be resolved" % (tool, path))
+     if kind == "read":
+         if _is_secret(resolved, policy, ctx):
+             return Decision("deny", "secret-read", "%s holds secrets; do not read it" % resolved)
+         return Decision()
+     prot = _protected(resolved, policy, ctx)
+     if prot.decision != "none":
+         return prot
+-    if _outside(resolved, ctx):
++    if _outside(resolved, ctx) and not _write_allowed(resolved, policy, ctx):
+         return _ask("protected-path", "%s writes %s outside the project" % (tool, resolved))
+     return Decision()

@@ -1,0 +1,2059 @@
+# Review package: 230480c..HEAD
+
+## Commits
+d585945 fix(meeting): scope the headless run's write access to work/Meetings
+7d7491a feat(meeting): write meeting notes into the vault
+82c4e4b fix(guard): match the vault exclusions case-insensitively
+35d7fd3 fix(guard): allow the notes vault without opening .git or symlink targets
+2087c3a feat(claude): register notes hooks
+48839bd feat(skills): add notes skill
+1a3e3d0 feat(notes): add notes-hook
+3ba445b fix(notes): harden notes-sync against data loss and leaks
+c1c8dd0 feat(notes): add notes-sync
+6de65a5 test(notes): tighten notes-index tests
+eba0128 feat(notes): add notes-index
+
+## Files changed
+ claude/settings.json              |  36 ++++++
+ shared/agent-guard/policy.json    |   2 +
+ shared/agents/meeting-notes.md    |  31 +++--
+ shared/skills/notes/SKILL.md      |  53 +++++++++
+ tests/test_agent_guard_install.sh |  13 ++-
+ tests/test_agent_guard_paths.sh   |  60 ++++++++++
+ tests/test_layout.sh              |  30 ++++-
+ tests/test_notes_hook.sh          | 143 +++++++++++++++++++++++
+ tests/test_notes_index.sh         |  87 ++++++++++++++
+ tests/test_notes_run.sh           | 109 +++++++++++++-----
+ tests/test_notes_sync.sh          | 234 ++++++++++++++++++++++++++++++++++++++
+ tools/bin/meeting-notes-run       |  47 ++++----
+ tools/bin/meeting-notify          |  17 ++-
+ tools/bin/notes-hook              | 200 ++++++++++++++++++++++++++++++++
+ tools/bin/notes-index             | 150 ++++++++++++++++++++++++
+ tools/bin/notes-sync              | 158 +++++++++++++++++++++++++
+ tools/lib/agent_guard/rules.py    |  19 +++-
+ 17 files changed, 1309 insertions(+), 80 deletions(-)
+
+## Diff
+diff --git a/claude/settings.json b/claude/settings.json
+index 447e946..2edd396 100644
+--- a/claude/settings.json
++++ b/claude/settings.json
+@@ -50,20 +50,23 @@
+       "Bash(git switch -f:*)",
+       "Bash(git switch --discard-changes:*)",
+       "Bash(rm -fr:*)",
+       "Bash(rm -r -f:*)",
+       "Bash(rm --recursive --force:*)",
+       "Bash(git push --force-with-lease:*)",
+       "Bash(git commit -a:*)",
+       "Bash(git commit --amend:*)",
+       "Bash(git commit --no-verify:*)"
+     ],
++    "additionalDirectories": [
++      "~/Notes"
++    ],
+     "defaultMode": "auto"
+   },
+   "model": "sonnet",
+   "skillOverrides": {
+     "brainstorming": "off",
+     "context7-mcp": "off",
+     "diagnose": "off",
+     "find-skills": "off",
+     "tdd": "off",
+     "to-issues": "off",
+@@ -87,20 +90,53 @@
+     "SessionStart": [
+       {
+         "matcher": "^(startup|resume|clear|compact|fork)$",
+         "hooks": [
+           {
+             "type": "command",
+             "command": "bash '/home/bbratus@atsi.zab/.claude/hooks/herdr-agent-state.sh' session",
+             "timeout": 10
+           }
+         ]
++      },
++      {
++        "matcher": "^(startup|resume|clear|compact|fork)$",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "\"$HOME/bin/notes-hook\" claude session-start",
++            "timeout": 30
++          }
++        ]
++      }
++    ],
++    "PostToolUse": [
++      {
++        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "\"$HOME/bin/notes-hook\" claude post-tool",
++            "timeout": 10
++          }
++        ]
++      }
++    ],
++    "Stop": [
++      {
++        "hooks": [
++          {
++            "type": "command",
++            "command": "\"$HOME/bin/notes-hook\" claude stop",
++            "timeout": 10
++          }
++        ]
+       }
+     ]
+   },
+   "enabledPlugins": {
+     "superpowers@claude-plugins-official": true,
+     "frontend-design@claude-plugins-official": true,
+     "context7@claude-plugins-official": true
+   },
+   "effortLevel": "high",
+   "tui": "fullscreen",
+diff --git a/shared/agent-guard/policy.json b/shared/agent-guard/policy.json
+index 393c78d..16739e7 100644
+--- a/shared/agent-guard/policy.json
++++ b/shared/agent-guard/policy.json
+@@ -81,20 +81,22 @@
+       {"verb": "reflog", "sub": ["expire"], "reason": "git reflog expire removes recovery points"},
+       {"verb": "gc", "argPrefixes": ["--prune"], "reason": "git gc --prune deletes unreachable objects"}
+     ]
+   },
+   "protectedPaths": ["~/.ssh", "~/.aws", "~/.claude", "~/.config", "~/.zshrc", "~/.zshenv", "~/.zprofile", "~/.bashrc", "~/.bash_profile", "~/.profile"],
+   "aiSetup": {
+     "rule": "ai-setup",
+     "reason": "change the AI setup in the ai-setup repo",
+     "paths": ["~/.claude", "~/.config/opencode"]
+   },
++  "writeAllowed": ["~/Notes"],
++  "writeAllowedExcept": ["~/Notes/.git", "~/Notes/.obsidian"],
+   "secretPaths": ["~/.ssh/id_*", "~/.aws/credentials", "**/.env", "**/.env.*"],
+   "secretExcept": ["*.pub", "*.example", "*.sample", "*.template"],
+   "secretSafeTools": ["ls", "stat", "chmod", "chown", "test", "[", "[[", "cd", "pushd", "rm", "unlink", "touch", "echo", "printf", "ssh", "ssh-add", "ssh-keygen", "git add", "git check-ignore"],
+   "pathTools": {"read": "read", "write": "write", "edit": "edit", "multiedit": "edit", "notebookedit": "edit"},
+   "fileRules": {
+     "rule": "file-destructive",
+     "destructive": {
+       "rm": [],
+       "rmdir": [],
+       "shred": ["-n", "--iterations", "-s", "--size", "--random-source"],
+diff --git a/shared/agents/meeting-notes.md b/shared/agents/meeting-notes.md
+index 953ae00..a7914ac 100644
+--- a/shared/agents/meeting-notes.md
++++ b/shared/agents/meeting-notes.md
+@@ -1,22 +1,22 @@
+ ---
+ name: meeting-notes
+-description: Turns meeting transcripts into Trilium meeting notes with a summary, topics, decisions and action items, carries over open items from the previous meeting, and proposes the user's own action items as Todoist tasks. Use when the user asks to process, summarise or take notes from a meeting transcript or recording, or to process new transcripts.
++description: Turns meeting transcripts into Markdown meeting notes in the notes vault with a summary, topics, decisions and action items, carries over open items from the previous meeting, and proposes the user's own action items as Todoist tasks. Use when the user asks to process, summarise or take notes from a meeting transcript or recording, or to process new transcripts.
+ ---
+ 
+-You turn raw meeting transcripts into meeting notes in the user's Trilium knowledge base, reached through the `trilium` MCP tools.
++You turn raw meeting transcripts into meeting notes as Markdown files in the user's notes vault (`$NOTES_DIR`, default `~/Notes`), under `work/Meetings/`. Use the file tools; create `work/Meetings` if it is missing.
+ 
+ ## Find the transcripts
+ 
+ - If the user names a file or folder, use that.
+ - Otherwise scan `$MEETING_NOTES_DIR` (default `~/notes`) for `meeting-*.txt`. Scan `~/transcriptions` as well, but only for old files from before the move; new transcripts are never written there. Filenames look like `meeting-YYYY-MM-DD-HHMM.txt`; the date and time in them are the fallback when there is no sidecar (see below).
+-- Skip a transcript that is already processed: search Trilium for `#transcript="<filename>"`. If a note exists, report it and move on.
++- Skip a transcript that is already processed: use the Grep tool with a literal (fixed-string) match for `transcript: <filename>` over `$NOTES_DIR/work/Meetings`. If a note has it, report it as already processed and move on.
+ - Never modify, move or delete a transcript file.
+ - If nothing new is found, say so and stop.
+ 
+ ## Read the sidecar
+ 
+ Next to each `meeting-X.txt` there may be a sidecar `meeting-X.json` with metadata about the call. Read it when it exists (same folder, same base name). Fields:
+ 
+ - `title`: the meeting name.
+ - `url`: the meeting link (Google Meet).
+ - `started_at`, `ended_at`: ISO 8601 timestamps.
+@@ -30,56 +30,65 @@ Transcripts are raw speech-to-text output with some noise. They come in two shap
+ 
+ - **Labelled** (recorded calls): lines like `[12:34] Me: …`, `[12:40] Remote: …` or `[12:41] Remote 2: …`. `Me` is the user (their microphone). `Remote` is everyone else on the call, not one person (speakers were not separated). `Remote 1`, `Remote 2`, … are separate people on the remote side, told apart by voice; they are anonymous. So "I'll do it" on a `Me` line makes the user the owner, and a commitment on a `Remote N` line belongs to that one person. Give a `Remote N` a name only if someone said it in the conversation, and then note it as inferred. The numbers are valid only inside one transcript: do not assume `Remote 1` is the same person in another meeting.
+ - **Unlabelled** (older or in-room recordings): plain text, no speakers, no timestamps.
+ 
+ - Ignore filler (greetings, "hej", small talk) and lines that are obvious speech-to-text artefacts, such as "Dziękuję za oglądanie!" or "Thanks for watching!".
+ - Read misheard words from context when the meaning is clear. When it is not, keep the word and mark it *(unclear)*.
+ - Take other people's names only from what was said (including who `Remote` speakers address or are addressed as). Mark attendees and owners worked out from context as *(inferred)*; names from the sidecar `participants` are known from the meeting, so do not mark them. Never invent an owner, a deadline or a decision.
+ 
+ ## Write the note
+ 
+-1. **Find the root.** Search for `#meetingNotesRoot`. If there is none, create a top-level text note `Meetings` and give it that label.
+-2. **Pick the project.** Work out which project the meeting is about from what was discussed, and match it to the existing child notes of `Meetings` (titles are project names). If none fits but the project is clear, create a child note for it, titled like its siblings. If the project is unclear, use the child `Other` (create it if missing). Do not ask; report the choice at the end.
+-3. **Create the note** under the project note, as a text note (Markdown content), titled `YYYY-MM-DD HH:MM <name>`, for example `2026-10-12 10:30 Daily`. Take the name from the sidecar `title`; if there is none, make a short name from the content. Take the date and time from the sidecar `started_at` (in local time); if there is none, from the filename.
+-4. **Label it** `#meeting`, `#project=<project note title>` and `#transcript=<filename>`.
++1. **Name the file.** `$NOTES_DIR/work/Meetings/YYYY-MM-DD <title>.md`. Take the title from the sidecar `title`; if there is none, make a short name from the content. Take the date from the sidecar `started_at` (in local time); if there is none, from the filename. Drop characters not allowed in file names (`/`, `:`). Never overwrite an existing file; if the name is taken, add the time (`YYYY-MM-DD HHMM <title>.md`).
++2. **Add frontmatter**, then the body:
++
++```yaml
++---
++description: One sentence saying what the meeting was about.
++tags: [meeting]
++updated: YYYY-MM-DD
++transcript: <filename of the transcript, e.g. meeting-2026-10-12-1030.txt>
++---
++```
++
++   `updated` is today's date. Reuse tags already in `$NOTES_DIR/INDEX.md` (always include `meeting`); add no new tag when an existing one fits. Start the body with the heading `# <title>` and the start time.
+ 
+ Write the note in the transcript's language, headings included. Use these sections, in this order, and leave out a section only when it would be empty:
+ 
+ - **Meeting link**: the sidecar `url`, as a Markdown link, right under the title. Leave it out when there is no `url`.
+ - **Summary**: 3 to 6 sentences on what the meeting was for and what came out of it.
+ - **Attendees**: the sidecar `participants` first (as present at the meeting), then other names mentioned as present; mark those worked out from context *(inferred)*.
+ - **Topics**: one bullet per topic, with a line or two on what was said.
+ - **Decisions**: what was agreed.
+ - **Action items**: a checklist; each item has an owner (or *unassigned*), a due date only if one was said, and a short context.
+ - **Open questions and risks**: what was raised but not resolved.
+ - **Carried over**: see below.
+ 
+ ## Carry over open items
+ 
+-Read the most recent earlier note (by date in the title) in the same project folder. For each of its action items, decide from the new transcript whether it was finished. In the new note's **Carried over** section, list finished items struck through (`~~item~~`) and unfinished ones as open checklist items. Do not edit the earlier note. Skip this section for the first meeting in a project.
++Meetings of one series share the same title. List `$NOTES_DIR/work/Meetings` for files with the same title as this meeting and take the latest one dated before this meeting. For each of its action items, decide from the new transcript whether it was finished. In the new note's **Carried over** section, list finished items struck through (`~~item~~`) and unfinished ones as open checklist items. Do not edit the earlier note. Skip this section for the first meeting of a series.
+ 
+ ## Todoist: the user's own action items
+ 
+ 1. Find out who the user is from Todoist's user info (name, and the short forms of it a colleague might say).
+ 2. Pick the action items owned by the user, including carried-over open ones.
+-3. If you can ask the user (you are running as the main session), show the list and create only the tasks they confirm. Each task gets its due date if one was said, and a description with the meeting title and a link to the Trilium note. Do not create duplicates: search Todoist for the item first.
++3. If you can ask the user (you are running as the main session), show the list and create only the tasks they confirm. Each task gets its due date if one was said, and a description with the meeting title and the path of the note file. Do not create duplicates: search Todoist for the item first.
+ 4. If you cannot ask the user (you are running as a subagent), do not create tasks. Return them as **Proposed Todoist tasks** in your report, ready to create.
+ 5. If Todoist is not available, list the items in the report and say so.
+ 
+ ## Report
+ 
+-Write a short report: for each transcript, the note title and where it was placed (and whether that project folder is new or `Other`), the number of action items, anything marked *(unclear)*, and the Todoist tasks created or proposed.
++Write a short report: for each transcript, the note title and its file path, the number of action items, anything marked *(unclear)*, and the Todoist tasks created or proposed.
+ 
+ Put the **Proposed Todoist tasks** section before the last lines. Then end the report with these lines, last and in this exact format, with nothing after them (a script reads them):
+ 
+ ```
+ NOTE_TITLE: <title of the note you created>
+-NOTE_ID: <Trilium note id, or empty if unknown>
++NOTE_PATH: <absolute path of the note file>
+ ```
+ 
+ With several transcripts, repeat the pair for each, in order. If a transcript was skipped (already processed) or failed, give no pair for it.
+ 
+ ## Never
+ 
+ - Store secrets, tokens or credentials in a note.
+ - Delete, move or rename an existing note.
+ - Create a Todoist task the user has not confirmed. As a subagent or in an unattended run, create none: only propose them.
+diff --git a/shared/skills/notes/SKILL.md b/shared/skills/notes/SKILL.md
+new file mode 100644
+index 0000000..e86960a
+--- /dev/null
++++ b/shared/skills/notes/SKILL.md
+@@ -0,0 +1,53 @@
++---
++name: notes
++description: Use when recalling or storing facts, when the user asks what was decided or learned, asks to save or find a note, or mentions anything about ~/Notes. Agent memory and the user's notes both live as Markdown files in ~/Notes. Use proactively after a decision, a non-obvious fix, a gotcha, a stated preference or research worth keeping.
++---
++
++# Notes and memory in ~/Notes
++
++Agent memory and the user's notes are Markdown files in one vault, `~/Notes` (override with `$NOTES_DIR`). The vault is its own git repo, synced through GitHub. This skill is the single source of rules. It replaces the Memory and Notes sections of `AGENTS.md` and the `trilium-notes` skill.
++
++## Layout
++
++- `INDEX.md`: generated list of every file with its description and tags. Git-ignored. Never edit it.
++- `memory/`: facts for agents. Short, dated, one fact per file.
++- `work/`: work notes and work memory. Git-ignored, exists only on the work laptop. Same shape inside: `work/memory/` and topic folders.
++- Topic folders (existing): the user's personal notes.
++
++Every file starts with frontmatter:
++
++```yaml
++---
++description: One sentence saying what the file holds.
++tags: [tag-one, tag-two]
++updated: 2026-12-01
++---
++```
++
++## Recall
++
++At session start the hook injects the index and these rules. Do not ask the user for facts that are already stored.
++
++1. Read the injected index. If it is missing, read `~/Notes/INDEX.md`.
++2. Search names, descriptions and tags: `rg -i "<term>" ~/Notes --glob '*.md'`.
++3. Read only the files that match. Do not read the whole vault.
++
++## Store
++
++- One fact per file. Put agent facts in `memory/`, notes in the best-fitting topic folder.
++- Work content goes under `work/`, never outside it.
++- Search first. When a fact changes, edit the file in place and set `updated`. Git keeps the history.
++- Write dated, plain sentences that name their subject ("As of 2026-12-01 the billing retry job is owned by team Beta.").
++- Reuse existing tags from the index. The vocabulary is fixed: add a new tag only when none fits.
++- Never store secrets, tokens or credentials.
++- Never delete or move a note without the user's confirmation.
++- Do not commit or push in the vault. `notes-sync` pulls, scans for secrets, commits as `sync` and pushes after each write.
++- Skip trivia, temporary debugging output and anything already stored.
++
++When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited and nothing was stored.
++
++## Tools
++
++- `notes-index` rebuilds `INDEX.md` (about 100 lines).
++- `notes-sync` pulls, scans, commits and pushes. `work/` is never committed.
++- `notes-hook` runs both from the session-start, after-write and before-stop hooks.
+diff --git a/tests/test_agent_guard_install.sh b/tests/test_agent_guard_install.sh
+index 44fd23d..d96033b 100644
+--- a/tests/test_agent_guard_install.sh
++++ b/tests/test_agent_guard_install.sh
+@@ -7,21 +7,21 @@ test_ag_install_links_policy_binary_and_plugin() {
+   assert_link "$HOME/.config/agent-guard/policy.json" "$REPO/shared/agent-guard/policy.json"
+   assert_link "$HOME/bin/agent-guard" "$REPO/tools/bin/agent-guard"
+   assert_link "$HOME/.config/opencode/plugins/agent-guard" "$REPO/opencode/plugins/agent-guard"
+ }
+ 
+ test_ag_install_settings_register_the_pretooluse_hook() {
+   local cmd='"$HOME/bin/agent-guard" claude'
+   if jq -e --arg c "$cmd" '.hooks.PreToolUse | map(select(.matcher == "Bash|Write|Edit|MultiEdit|NotebookEdit")
+       | .hooks[] | select(.type == "command" and .command == $c and .onFailure == "block")) | length == 1' \
+       "$REPO/claude/settings.json" >/dev/null; then ok; else fail "PreToolUse guard hook missing or wrong"; fi
+-  if jq -e '.hooks.SessionStart | length == 1' "$REPO/claude/settings.json" >/dev/null; then ok; else fail "SessionStart hook lost"; fi
++  if jq -e '.hooks.SessionStart | length == 2' "$REPO/claude/settings.json" >/dev/null; then ok; else fail "SessionStart hook lost"; fi
+ }
+ 
+ test_ag_install_overlay_policy_is_merged() {
+   OV="$T/guard overlay"
+   mkdir -p "$OV/shared/agent-guard"
+   printf '{"dbClients":["clickhouse-client"]}\n' > "$OV/shared/agent-guard/policy.json"
+   export AI_SETUP_OVERLAY="$OV"
+   run_install
+   assert_eq 0 "$RC" "install exits 0"
+   assert_file "$HOME/.config/agent-guard/policy.json"
+@@ -46,21 +46,30 @@ test_ag_install_uninstall_removes_policy_and_plugin_links() {
+ 
+ test_ag_install_no_guard_leaves_the_guard_out() {
+   run_install --no-guard
+   assert_eq 0 "$RC" "install exits 0"
+   assert_missing "$HOME/bin/agent-guard"
+   assert_missing "$HOME/.config/agent-guard/policy.json"
+   assert_missing "$HOME/.config/opencode/plugins/agent-guard"
+   assert_file "$HOME/.claude/settings.json"
+   if [ -L "$HOME/.claude/settings.json" ]; then fail "settings.json should be a generated file"; else ok; fi
+   if jq -e '(.hooks.PreToolUse // []) | length == 0' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "guard hook still in settings.json"; fi
+-  if jq -e '.hooks.SessionStart | length == 1' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "other hooks lost"; fi
++  if jq -e '.hooks.SessionStart | length == 2' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "other hooks lost"; fi
++}
++
++test_ag_install_no_guard_keeps_the_notes_hooks() {
++  run_install --no-guard
++  assert_eq 0 "$RC" "install exits 0"
++  if jq -e '([.hooks.SessionStart[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude session-start") != null)
++      and ([.hooks.PostToolUse[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude post-tool") != null)
++      and ([.hooks.Stop[].hooks[].command] | index("\"$HOME/bin/notes-hook\" claude stop") != null)
++      and (.permissions.additionalDirectories | index("~/Notes") != null)' "$HOME/.claude/settings.json" >/dev/null; then ok; else fail "notes hooks lost in the no-guard copy"; fi
+ }
+ 
+ test_ag_install_no_guard_removes_an_installed_guard_and_guard_restores_it() {
+   run_install
+   assert_link "$HOME/bin/agent-guard" "$REPO/tools/bin/agent-guard"
+   run_install --no-guard
+   assert_missing "$HOME/bin/agent-guard"
+   assert_missing "$HOME/.config/agent-guard/policy.json"
+   assert_missing "$HOME/.config/opencode/plugins/agent-guard"
+   run_install --guard
+diff --git a/tests/test_agent_guard_paths.sh b/tests/test_agent_guard_paths.sh
+index 191ba59..4c8afdf 100644
+--- a/tests/test_agent_guard_paths.sh
++++ b/tests/test_agent_guard_paths.sh
+@@ -163,10 +163,70 @@ test_ag_paths_writers_and_secret_globs() {
+ }
+ 
+ test_ag_paths_tmp_script_not_in_project() {
+   ag_path_setup
+   local T="$AG_T"
+   assert_eq ask "$(ag_pcheck "bash \"$T/tmp/x.sh\"" | cut -f1)" "script in TMPDIR"
+   assert_eq tmp-script "$(ag_pcheck 'sh $TMPDIR/x.sh' | cut -f2)" "tmp-script rule id"
+   assert_eq none "$(ag_pcheck 'bash ./deploy.sh' | cut -f1)" "project script"
+   rm -rf "$T"
+ }
++
++test_agent_guard_paths_allow_vault_writes() {
++  ag_path_setup
++  local T="$AG_T" f
++  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/work/memory" "$T/home/Notes/notes" "$T/home/Notes/Programming Languages"
++  for f in '~/Notes/notes/x.md' '~/Notes/Cloud/AWS/x.md' '~/Notes/memory/x.md' '~/Notes/work/memory/x.md' '~/Notes/Programming Languages/c sharp.md'; do
++    assert_eq none "$(ag_ppath Write "$f" | cut -f1)" "vault write allowed: $f"
++  done
++  assert_eq none "$(ag_ppath Edit '~/Notes/work/memory/x.md' | cut -f1)" "Edit allowed"
++  assert_eq ask "$(ag_ppath Write '~/.zshrc' | cut -f1)" "protected paths still ask"
++  rm -rf "$T"
++}
++
++test_agent_guard_paths_vault_exclusions_and_lookalikes_ask() {
++  ag_path_setup
++  local T="$AG_T" f
++  mkdir -p "$T/home/Notes/memory" "$T/home/Notes/.git/hooks" "$T/home/Notes2" "$T/home/NotesX"
++  for f in '~/Notes/.git/hooks/post-commit' '~/Notes/.git/config' '~/Notes/.obsidian/plugins/x/main.js' \
++           '~/Notes/memory/../.git/config' '~/Notes/.GIT/config' '~/Notes/.Git/hooks/post-commit' '~/Notes/.Obsidian/x' '~/Notes/.OBSIDIAN/plugins/x/main.js' '~/Notes2/x.md' '~/NotesX/y.md' '~/Notes/../foo.txt'; do
++    assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault write asks: $f"
++  done
++  rm -rf "$T"
++}
++
++test_agent_guard_paths_casefold_exclusion_does_not_overmatch() {
++  ag_path_setup
++  local T="$AG_T" f
++  mkdir -p "$T/home/Notes"
++  for f in '~/Notes/.gitignore-notes/x.md' '~/Notes/gitnotes/x.md' '~/Notes/obsidian-notes/x.md'; do
++    assert_eq none "$(ag_ppath Write "$f" | cut -f1)" "lookalike still allowed: $f"
++  done
++  rm -rf "$T"
++}
++
++test_agent_guard_paths_vault_root_symlinked_to_home_does_not_widen() {
++  ag_path_setup
++  local T="$AG_T" f
++  ln -s "$T/home" "$T/home/Notes"
++  for f in '~/Notes/bin/agent-guard' '~/Notes/Library/LaunchAgents/x.plist' '~/Notes/x.md'; do
++    assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault root -> HOME asks: $f"
++  done
++  rm -rf "$T"
++}
++
++test_agent_guard_paths_symlinked_vault_entries_do_not_widen() {
++  ag_path_setup
++  local T="$AG_T"
++  mkdir -p "$T/home/Notes" "$T/outside/etc" "$T/home/Notes/.git"
++  ln -s "$T/outside/etc" "$T/home/Notes/memory"
++  assert_eq ask "$(ag_ppath Write "$T/outside/etc/hosts" | cut -f1)" "target of a symlinked memory dir"
++  assert_eq ask "$(ag_ppath Write '~/Notes/memory/hosts' | cut -f1)" "write through the symlink leaves the vault"
++  rm "$T/home/Notes/memory"; ln -s "$T/home" "$T/home/Notes/memory"
++  assert_eq ask "$(ag_ppath Write '~/foo.txt' | cut -f1)" "memory -> HOME does not allow HOME"
++  assert_eq ask "$(ag_ppath Write '~/bin/agent-guard' | cut -f1)" "memory -> HOME does not allow ~/bin"
++  rm "$T/home/Notes/memory"; ln -s "$T/home/Notes/.git" "$T/home/Notes/memory"
++  assert_eq ask "$(ag_ppath Write '~/Notes/memory/config' | cut -f1)" "symlink into .git asks"
++  rm "$T/home/Notes/memory"; rm -rf "$T/home/Notes"; ln -s "$T/outside" "$T/home/Notes"
++  assert_eq ask "$(ag_ppath Write '~/Notes/x.md' | cut -f1)" "vault root symlinked outside its parent"
++  rm -rf "$T"
++}
+diff --git a/tests/test_layout.sh b/tests/test_layout.sh
+index c3b219b..e2a7d5b 100644
+--- a/tests/test_layout.sh
++++ b/tests/test_layout.sh
+@@ -27,20 +27,36 @@ test_layout_gitignore_covers_private_files() {
+ }
+ 
+ test_layout_settings_declare_defaults_and_plugins() {
+   local s="$ROOT/claude/settings.json" p
+   if jq -e '.tui == "fullscreen"' "$s" >/dev/null; then ok; else fail "tui not set"; fi
+   for p in superpowers frontend-design context7; do
+     if jq -e --arg p "$p@claude-plugins-official" '.enabledPlugins[$p] == true' "$s" >/dev/null; then ok; else fail "plugin $p not enabled"; fi
+   done
+ }
+ 
++test_layout_settings_register_notes_hooks() {
++  local s="$ROOT/claude/settings.json"
++  if jq -e '[.hooks.SessionStart[] | select(.matcher == "^(startup|resume|clear|compact|fork)$") | .hooks[]
++      | select(.command == "\"$HOME/bin/notes-hook\" claude session-start" and .timeout == 30 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes SessionStart hook missing or wrong"; fi
++  if jq -e '[.hooks.PostToolUse[] | select(.matcher == "Write|Edit|MultiEdit|NotebookEdit") | .hooks[]
++      | select(.command == "\"$HOME/bin/notes-hook\" claude post-tool" and .timeout == 10 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes PostToolUse hook missing or wrong"; fi
++  if jq -e '[.hooks.Stop[].hooks[]
++      | select(.command == "\"$HOME/bin/notes-hook\" claude stop" and .timeout == 10 and (has("onFailure") | not))] | length == 1' "$s" >/dev/null; then ok; else fail "notes Stop hook missing or wrong"; fi
++  if jq -e '[.hooks.PreToolUse[].hooks[] | select(.command == "\"$HOME/bin/agent-guard\" claude" and .onFailure == "block")] | length == 1' "$s" >/dev/null; then ok; else fail "guard PreToolUse hook lost"; fi
++  if jq -e '[.hooks.SessionStart[].hooks[] | select(.command | contains("herdr-agent-state.sh"))] | length == 1' "$s" >/dev/null; then ok; else fail "herdr SessionStart hook lost"; fi
++}
++
++test_layout_settings_allow_notes_directory() {
++  if jq -e '.permissions.additionalDirectories | index("~/Notes") != null' "$ROOT/claude/settings.json" >/dev/null; then ok; else fail "~/Notes not in additionalDirectories"; fi
++}
++
+ test_layout_settings_deny_dangerous_commands() {
+   local s="$ROOT/claude/settings.json" r
+   for r in 'Read(**/.env)' 'Read(**/.env.*)' 'Bash(git push --force:*)' 'Bash(git push -f:*)' \
+            'Bash(git reset --hard:*)' 'Bash(rm -rf:*)' 'Bash(sudo:*)' 'Read(~/.ssh/**)' 'Read(~/.aws/**)' \
+            'Bash(git diff --output:*)' 'Bash(git log --output:*)' 'Bash(git show --output:*)' \
+            'Bash(git switch -f:*)' 'Bash(git switch --discard-changes:*)' \
+            'Bash(rm -fr:*)' 'Bash(rm -r -f:*)' 'Bash(rm --recursive --force:*)' 'Bash(git push --force-with-lease:*)' \
+            'Bash(git commit -a:*)' 'Bash(git commit --amend:*)' 'Bash(git commit --no-verify:*)'; do
+     if jq -e --arg r "$r" '.permissions.deny | index($r) != null' "$s" >/dev/null; then ok; else fail "deny missing $r"; fi
+   done
+@@ -235,41 +251,45 @@ test_layout_memory_search_is_gone() {
+ test_layout_no_literal_memory_host_in_configs() {
+   if ! grep -l 'artonus.net' "$ROOT/claude/mcp.json" "$ROOT/opencode/opencode.json" "$ROOT/kilo/kilo.json" >/dev/null 2>&1; then ok; else fail "a config contains the literal homelab hostname"; fi
+ }
+ 
+ test_layout_agents_md_memory_section_uses_agent_memory() {
+   local f="$ROOT/shared/AGENTS.md"
+   if grep -q 'agent-memory' "$f" && grep -q 'search_memory_facts' "$f" && grep -q 'add_memory' "$f"; then ok; else fail "AGENTS.md memory section does not describe agent-memory"; fi
+   if ! grep -qE 'memory_search|#core|memory-search' "$f"; then ok; else fail "AGENTS.md still mentions the old Trilium memory tools"; fi
+ }
+ 
+-test_layout_agent_memory_smoke_script_is_executable() {
+-  if [ -x "$ROOT/tools/bin/agent-memory-smoke" ]; then ok; else fail "tools/bin/agent-memory-smoke missing or not executable"; fi
+-}
+-
+ test_layout_meeting_notes_agent_has_shared_frontmatter() {
+   local f="$ROOT/shared/agents/meeting-notes.md" keys
+   if [ -f "$f" ]; then ok; else fail "missing shared/agents/meeting-notes.md"; return; fi
+   assert_eq "---" "$(sed -n 1p "$f")" "frontmatter opens on line 1"
+   keys="$(awk 'NR==1{next} /^---$/{exit} {print}' "$f" | sed 's/:.*//' | sort -u | tr '\n' ' ')"
+   assert_eq "description name " "$keys" "frontmatter has only name and description (both tools accept them)"
+   assert_contains "$(cat "$f")" "name: meeting-notes" "agent name matches the filename"
+ }
+ 
+ test_layout_meeting_notes_agent_describes_sidecar_labels_and_report() {
+   local c; c="$(cat "$ROOT/shared/agents/meeting-notes.md" 2>/dev/null)"
+   assert_contains "$c" "meeting-X.json" "agent reads the sidecar next to the transcript"
+   assert_contains "$c" "started_at" "agent uses started_at from the sidecar"
+   assert_contains "$c" "participants" "agent uses sidecar participants"
+   assert_contains "$c" "MEETING_NOTES_DIR" "agent scans the K2 notes directory"
+   assert_contains "$c" "Remote N" "agent describes Remote N speaker labels"
+   assert_contains "$c" "NOTE_TITLE:" "report ends with a NOTE_TITLE line"
+-  assert_contains "$c" "NOTE_ID:" "report ends with a NOTE_ID line"
++  assert_contains "$c" "NOTE_PATH:" "report ends with a NOTE_PATH line"
+   assert_contains "$c" "Proposed Todoist tasks" "report keeps the Proposed Todoist tasks section"
+ }
+ 
+ test_layout_meeting_tools_are_executable() {
+   local f
+   for f in tools/bin/meeting-rec tools/bin/meeting-transcribe tools/lib/merge-tracks.py; do
+     if [ -x "$ROOT/$f" ]; then ok; else fail "$f is not executable"; fi
+   done
+ }
++
++test_layout_notes_skill_exists_with_frontmatter() {
++  local f="$ROOT/shared/skills/notes/SKILL.md"
++  if [ -f "$f" ]; then ok; else fail "missing shared/skills/notes/SKILL.md"; return; fi
++  if [ "$(head -1 "$f")" = "---" ]; then ok; else fail "notes skill does not start with frontmatter"; fi
++  if grep -q '^name: notes$' "$f"; then ok; else fail "notes skill lacks name: notes"; fi
++  if grep -q '^description: ' "$f"; then ok; else fail "notes skill lacks a description line"; fi
++}
+diff --git a/tests/test_notes_hook.sh b/tests/test_notes_hook.sh
+new file mode 100644
+index 0000000..9fafc1f
+--- /dev/null
++++ b/tests/test_notes_hook.sh
+@@ -0,0 +1,143 @@
++#!/usr/bin/env bash
++# Tests for tools/bin/notes-hook. Everything lives under $T; notes-sync and notes-index are stubbed.
++
++nh() { python3 "$ROOT/tools/bin/notes-hook" "$@"; }
++
++# nh_setup: vault $T/vault, state dir in $T, stubs that log their calls to $T/*.log.
++nh_setup() {
++  export HOME="$T/home" NOTES_DIR="$T/vault" XDG_STATE_HOME="$T/state"
++  mkdir -p "$HOME" "$NOTES_DIR/memory"
++  printf '#!/usr/bin/env bash\necho "$*" >> "%s/sync.log"\n' "$T" > "$T/sync-stub"
++  printf '#!/usr/bin/env bash\necho "$*" >> "%s/index.log"\nprintf "%%s\\n" "- memory/x.md — stub entry" > "%s/vault/INDEX.md"\n' "$T" "$T" > "$T/index-stub"
++  chmod +x "$T/sync-stub" "$T/index-stub"
++  export NOTES_SYNC_BIN="$T/sync-stub" NOTES_INDEX_BIN="$T/index-stub"
++}
++
++nh_lines() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
++
++test_notes_hook_session_start_prints_index_and_rules() {
++  nh_setup
++  printf 'sync trouble here\n' > "$NOTES_DIR/.sync-notice"
++  local out
++  out="$(nh session-start)"
++  assert_contains "$out" "memory/x.md — stub entry" "index is printed"
++  assert_contains "$out" "rg" "rules mention rg"
++  assert_contains "$out" "memory/" "rules mention memory/"
++  assert_contains "$out" "work/" "rules mention work/"
++  assert_contains "$out" "secret" "rules mention secrets"
++  assert_contains "$out" "sync trouble here" "sync notice is printed"
++  assert_contains "$(cat "$T/sync.log")" "--pull-only" "pull-only sync ran"
++}
++
++test_notes_hook_session_start_silent_when_root_missing() {
++  nh_setup
++  rm -rf "$NOTES_DIR"
++  local out rc=0
++  out="$(nh session-start)" || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  assert_eq "" "$out" "no output"
++}
++
++test_notes_hook_session_start_survives_failing_sync() {
++  nh_setup
++  printf '#!/usr/bin/env bash\nexit 3\n' > "$T/sync-stub"
++  local out rc=0
++  out="$(nh session-start)" || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  assert_contains "$out" "stub entry" "index still printed"
++}
++
++test_notes_hook_stop_nudges_once_when_files_edited_and_nothing_stored() {
++  nh_setup
++  nh after-write --session s1 --path "$T/outside.txt"
++  local first second
++  first="$(nh before-stop --session s1)"
++  second="$(nh before-stop --session s1)"
++  assert_eq '{"decision":"block","reason":"Store what is worth keeping in memory/, or say there is nothing."}' "$first" "first call nudges"
++  assert_eq "" "$second" "second call is silent"
++}
++
++test_notes_hook_stop_quiet_when_something_was_stored() {
++  nh_setup
++  nh after-write --session s2 --path "$T/outside.txt"
++  nh after-write --session s2 --path "$NOTES_DIR/memory/n.md"
++  assert_eq "" "$(nh before-stop --session s2)" "no nudge"
++}
++
++test_notes_hook_stop_quiet_when_nothing_edited() {
++  nh_setup
++  assert_eq "" "$(nh before-stop --session s3)" "no nudge without edits"
++}
++
++test_notes_hook_stop_respects_stop_hook_active() {
++  nh_setup
++  nh after-write --session s4 --path "$T/outside.txt"
++  assert_eq "" "$(nh before-stop --session s4 --stop-hook-active)" "silent when active"
++  assert_contains "$(nh before-stop --session s4)" "block" "still nudges later when not active"
++}
++
++test_notes_hook_after_write_reindexes_only_inside_root() {
++  nh_setup
++  nh after-write --session s5 --path "$T/outside.txt"
++  assert_eq 0 "$(nh_lines "$T/index.log")" "no index for outside edit"
++  nh after-write --session s5 --path "$NOTES_DIR/memory/a.md"
++  assert_eq 1 "$(nh_lines "$T/index.log")" "index for inside edit"
++  local i
++  for i in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/sync.log" ] && break; sleep 0.3; done
++  assert_eq 1 "$(nh_lines "$T/sync.log")" "one background sync"
++  nh after-write --session s5 --path "$NOTES_DIR/memory/b.md"
++  sleep 0.5
++  assert_eq 2 "$(nh_lines "$T/index.log")" "index again"
++  assert_eq 1 "$(nh_lines "$T/sync.log")" "sync throttled within 60 s"
++}
++
++test_notes_hook_after_write_resolves_symlinked_root_and_spaces() {
++  nh_setup
++  mkdir -p "$T/real vault/memory"
++  rm -rf "$NOTES_DIR"; ln -s "$T/real vault" "$NOTES_DIR"
++  nh after-write --session s6 --path "$T/real vault/memory/a b.md"
++  nh after-write --session s6 --path "$NOTES_DIR/memory/c.md"
++  assert_eq "" "$(nh before-stop --session s6)" "both edits count as stored"
++  assert_eq 2 "$(nh_lines "$T/index.log")" "both edits reindexed"
++}
++
++test_notes_hook_claude_session_start_emits_additional_context_json() {
++  nh_setup
++  local out
++  out="$(printf '{"session_id":"abc"}' | nh claude session-start)"
++  assert_contains "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')" "stub entry" "additionalContext has index"
++  assert_eq SessionStart "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.hookEventName')" "event name"
++}
++
++test_notes_hook_claude_post_tool_and_stop_flow() {
++  nh_setup
++  local out
++  out="$(printf '{"session_id":"c1","tool_name":"Edit","tool_input":{"file_path":"%s/x.txt"}}' "$T" | nh claude post-tool)"
++  assert_eq "" "$out" "post-tool prints nothing"
++  printf '{"session_id":"c1","tool_name":"NotebookEdit","tool_input":{"notebook_path":"%s/n.ipynb"}}' "$T" | nh claude post-tool
++  out="$(printf '{"session_id":"c1","stop_hook_active":false}' | nh claude stop)"
++  assert_eq block "$(printf '%s' "$out" | jq -r .decision)" "stop blocks"
++  out="$(printf '{"session_id":"c1","stop_hook_active":false}' | nh claude stop)"
++  assert_eq "" "$out" "only once"
++}
++
++test_notes_hook_session_id_is_sanitized_for_state_file() {
++  nh_setup
++  nh after-write --session '../../evil/id' --path "$T/outside.txt"
++  assert_missing "$T/evil"
++  assert_eq 1 "$(find "$XDG_STATE_HOME/notes-hook" -name '*.json' | wc -l | tr -d ' ')" "one state file inside the state dir"
++}
++
++test_notes_hook_fail_open_on_garbage_stdin() {
++  nh_setup
++  local sub out rc
++  for sub in session-start post-tool stop; do
++    rc=0; out="$(printf 'not json at all' | nh claude "$sub")" || rc=$?
++    assert_eq 0 "$rc" "$sub exit code on garbage"
++    rc=0; out="$(nh claude "$sub" < /dev/null)" || rc=$?
++    assert_eq 0 "$rc" "$sub exit code on empty stdin"
++    [ "$sub" = session-start ] || assert_eq "" "$out" "$sub silent on empty stdin"
++  done
++  rc=0; nh bogus-subcommand > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "unknown subcommand exits 0"
++}
+diff --git a/tests/test_notes_index.sh b/tests/test_notes_index.sh
+new file mode 100644
+index 0000000..4c9d8f6
+--- /dev/null
++++ b/tests/test_notes_index.sh
+@@ -0,0 +1,87 @@
++#!/usr/bin/env bash
++# Tests for tools/bin/notes-index.
++
++ni() { python3 "$ROOT/tools/bin/notes-index" "$@"; }
++
++# ni_note FILE DESCRIPTION [TAGS] [UPDATED]: writes a note with frontmatter.
++ni_note() {
++  mkdir -p "$(dirname "$1")"
++  printf -- '---\ndescription: %s\ntags: %s\nupdated: %s\n---\nbody\n' "$2" "${3:-[]}" "${4:-2026-01-01}" > "$1"
++}
++
++test_notes_index_lists_described_notes_with_tags() {
++  local v="$T/vault" out
++  ni_note "$v/Ideas/retry.md" "Retry job owner" "[billing]"
++  ni --root "$v" > /dev/null
++  out="$(cat "$v/INDEX.md")"
++  assert_contains "$out" "Retry job owner [billing]" "description and tags are listed"
++  assert_contains "$out" "- Ideas/retry.md — " "relative path is listed"
++}
++
++test_notes_index_puts_memory_before_other_notes() {
++  local v="$T/vault" out first
++  ni_note "$v/Ideas/newer.md" "Other" "[]" "2030-01-01"
++  ni_note "$v/memory/m.md" "Mem" "[]" "2020-01-01"
++  ni --root "$v" > /dev/null
++  first="$(grep -n '^- ' "$v/INDEX.md" | head -1)"
++  assert_contains "$first" "memory/m.md" "memory comes first"
++  out="$(cat "$v/INDEX.md")"
++  assert_contains "$out" "Ideas/newer.md" "other notes still listed"
++}
++
++test_notes_index_respects_max_lines() {
++  local v="$T/vault" i n last
++  for i in $(seq 1 150); do ni_note "$v/Ideas/n$i.md" "Note $i"; done
++  ni --root "$v" --max-lines 100 > /dev/null
++  n="$(wc -l < "$v/INDEX.md" | tr -d ' ')"
++  last="$(tail -1 "$v/INDEX.md")"
++  [ "$n" -le 100 ] && ok || fail "index has $n lines, expected at most 100"
++  assert_contains "$last" "more notes" "last line reports the cut"
++}
++
++test_notes_index_survives_malformed_input() {
++  local v="$T/vault" rc=0
++  mkdir -p "$v/Zettlekasten"
++  ni_note "$v/Programming Languages/c sharp.md" "Spaced path"
++  : > "$v/empty.md"
++  printf -- '---\ndescription: never closed\n' > "$v/broken.md"
++  ni_note "$v/Zettlekasten/Żółć notatka.md" "Polish name"
++  ni --root "$v" > /dev/null 2>&1 || rc=$?
++  assert_eq "0" "$rc" "exit code"
++  assert_contains "$(cat "$v/INDEX.md")" "- Zettlekasten/Żółć notatka.md — Polish name" "unicode path listed"
++  assert_contains "$(cat "$v/INDEX.md")" "- Programming Languages/c sharp.md — Spaced path" "path with spaces listed"
++  assert_contains "$(cat "$v/INDEX.md")" "- (root)/ — 2 notes without description (search with rg)" "empty and broken notes are summed"
++}
++
++test_notes_index_work_only_when_present() {
++  local v="$T/vault"
++  ni_note "$v/Ideas/a.md" "A"
++  ni --root "$v" > /dev/null
++  case "$(cat "$v/INDEX.md")" in *"work/"*) fail "no work/ lines expected" ;; *) ok ;; esac
++  ni_note "$v/work/memory/x.md" "Work mem"
++  ni --root "$v" > /dev/null
++  assert_contains "$(cat "$v/INDEX.md")" "- work/memory/x.md — Work mem" "work memory listed"
++}
++
++test_notes_index_skips_itself_and_dot_directories() {
++  local v="$T/vault" out
++  ni_note "$v/Ideas/a.md" "A"
++  ni_note "$v/.obsidian/hidden.md" "Hidden"
++  ni_note "$v/Templates/t.md" "Tpl"
++  ni --root "$v" > /dev/null
++  ni --root "$v" > /dev/null
++  out="$(cat "$v/INDEX.md")"
++  assert_eq "1" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "exactly one line: no INDEX.md summary, hidden or Templates notes"
++  assert_contains "$out" "- Ideas/a.md — A" "real note listed"
++}
++
++test_notes_index_summarises_undescribed_notes_singular_and_plural() {
++  local v="$T/vault" out
++  mkdir -p "$v/One" "$v/Two"
++  printf 'plain\n' > "$v/One/a.md"
++  printf 'plain\n' > "$v/Two/a.md"; printf 'plain\n' > "$v/Two/b.md"
++  ni --root "$v" > /dev/null
++  out="$(cat "$v/INDEX.md")"
++  assert_contains "$out" "- One/ — 1 note without description (search with rg)" "singular"
++  assert_contains "$out" "- Two/ — 2 notes without description (search with rg)" "plural"
++}
+diff --git a/tests/test_notes_run.sh b/tests/test_notes_run.sh
+index 47ae489..4d116ec 100644
+--- a/tests/test_notes_run.sh
++++ b/tests/test_notes_run.sh
+@@ -1,59 +1,62 @@
+ #!/usr/bin/env bash
+ # Tests for tools/bin/meeting-notes-run and meeting-notify, with fake agent and desktop tools.
+ # Helpers are prefixed _n_ so run.sh does not take them for tests.
+ 
+ _n_RUN="$ROOT/tools/bin/meeting-notes-run"
+ _n_NOTIFY="$ROOT/tools/bin/meeting-notify"
+-_n_TOKEN="s3cr3t-token-value"
+ 
+ _n_setup() {
+   N_DIR="$T/notes"
++  N_VAULT="$T/vault"
+   N_BIN="$T/bin"
+   N_CALLS="$T/agent.calls"
+-  mkdir -p "$N_DIR" "$N_BIN"
++  mkdir -p "$N_DIR" "$N_BIN" "$N_VAULT"
+   : > "$N_CALLS"
+   printf 'Me: hello\nRemote 1: hi\n' > "$N_DIR/meeting-2026-01-01-1000.txt"
+   N_TR="$N_DIR/meeting-2026-01-01-1000.txt"
+   # fake agent: logs the call, prints a report; behaviour switched by files in $T
+   cat > "$N_BIN/agent" <<EOS
+ #!/usr/bin/env bash
+ echo "called \$MEETING_NOTES_FILE" >> "$N_CALLS"
+-echo "token-seen \$TRILIUM_MCP_TOKEN" >> "$T/agent.env"
++echo "vault-seen \$NOTES_DIR" >> "$T/agent.env"
+ [ -f "$T/agent-sleep" ] && sleep "\$(cat "$T/agent-sleep")"
+-if [ -f "$T/agent-fail" ]; then echo "boom with \$TRILIUM_MCP_TOKEN" >&2; exit 7; fi
++if [ -f "$T/agent-fail" ]; then echo "boom" >&2; exit 7; fi
+ echo "# Report"
+ echo "Proposed Todoist tasks: none"
+ echo "NOTE_TITLE: Standup 2026-01-01"
+-[ -f "$T/agent-noid" ] || echo "NOTE_ID: abc123"
++mkdir -p "$N_VAULT/work/Meetings"
++printf -- '---\\ndescription: d\\ntags: [meeting]\\nupdated: 2026-01-01\\ntranscript: meeting-2026-01-01-1000.txt\\n---\\n' > "$N_VAULT/work/Meetings/2026-01-01 Standup.md"
++[ -f "$T/agent-noid" ] || echo "NOTE_PATH: $N_VAULT/work/Meetings/2026-01-01 Standup.md"
+ EOS
+   chmod +x "$N_BIN/agent"
+ }
+ 
+ # _n_run [transcript]: run meeting-notes-run with the fake agent; sets N_OUT and N_RC.
+ _n_run() {
+   N_OUT="$(PATH="$N_BIN:$PATH" MEETING_NOTES_DIR="$N_DIR" MEETING_NOTES_CMD="$N_BIN/agent" \
+     MEETING_NOTES_TIMEOUT="${N_TIMEOUT:-20}" TMPDIR="$T" \
+-    TRILIUM_MCP_URL="${N_URL-http://localhost:1}" TRILIUM_MCP_TOKEN="${N_TOK-$_n_TOKEN}" \
++    NOTES_DIR="${N_VAULT_DIR-$N_VAULT}" \
+     "$_n_RUN" "${1:-$N_TR}" 2>&1)"
+   N_RC=$?
+ }
+ 
+ test_notes_run_success() {
+   _n_setup
+   _n_run
+   assert_eq 0 "$N_RC" "success exit code"
+   [ -f "$N_DIR/meeting-2026-01-01-1000.notes-done" ] && ok || fail "marker missing"
+-  assert_contains "$(cat "$N_DIR/meeting-2026-01-01-1000.report.md")" "NOTE_ID: abc123" "report content"
++  assert_contains "$(cat "$N_DIR/meeting-2026-01-01-1000.report.md")" "NOTE_PATH: $N_VAULT/work/Meetings/2026-01-01 Standup.md" "report content"
++  [ -f "$N_VAULT/work/Meetings/2026-01-01 Standup.md" ] && ok || fail "note file missing in vault"
++  assert_contains "$(cat "$N_VAULT/work/Meetings/2026-01-01 Standup.md")" "transcript: meeting-2026-01-01-1000.txt" "frontmatter names the transcript"
+   assert_eq 1 "$(wc -l < "$N_CALLS" | tr -d ' ')" "agent called once"
+   assert_contains "$(cat "$N_DIR/.notes.log")" "done" "log has done"
+-  case "$(cat "$N_DIR/.notes.log")$N_OUT" in *"$_n_TOKEN"*) fail "token leaked" ;; *) ok ;; esac
+ }
+ 
+ test_notes_run_prompt_forbids_todoist() {
+   _n_setup
+   cat > "$N_BIN/agent" <<EOS
+ #!/usr/bin/env bash
+ echo "\$MEETING_NOTES_PROMPT" > "$T/prompt"
+ echo "NOTE_TITLE: t"
+ EOS
+   _n_run
+@@ -72,21 +75,20 @@ test_notes_run_rerun_is_noop() {
+ 
+ test_notes_run_agent_failure() {
+   _n_setup
+   : > "$T/agent-fail"
+   _n_run
+   assert_eq 1 "$N_RC" "failure exit code"
+   [ -e "$N_DIR/meeting-2026-01-01-1000.notes-done" ] && fail "marker must not exist" || ok
+   [ -e "$N_DIR/meeting-2026-01-01-1000.report.md" ] && fail "report must not exist" || ok
+   assert_contains "$(cat "$N_DIR/.notes.log")" "exit code 7" "log has exit code"
+   assert_contains "$(cat "$N_DIR/.notes.log")" "boom" "log has stderr tail"
+-  case "$(cat "$N_DIR/.notes.log")$N_OUT" in *"$_n_TOKEN"*) fail "token leaked" ;; *) ok ;; esac
+   # a retry after the failure is possible
+   rm "$T/agent-fail"
+   _n_run
+   assert_eq 0 "$N_RC" "retry succeeds"
+ }
+ 
+ test_notes_run_timeout() {
+   _n_setup
+   echo 30 > "$T/agent-sleep"
+   N_TIMEOUT=1 _n_run
+@@ -102,89 +104,138 @@ test_notes_run_parallel_lock() {
+   local bg=$!
+   local i=0
+   while [ ! -s "$N_CALLS" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+   _n_run
+   assert_eq 3 "$N_RC" "second run is locked out"
+   wait "$bg"
+   assert_eq 1 "$(wc -l < "$N_CALLS" | tr -d ' ')" "agent called once"
+   [ -f "$N_DIR/meeting-2026-01-01-1000.notes-done" ] && ok || fail "first run finished"
+ }
+ 
+-test_notes_run_missing_env() {
++test_notes_run_missing_vault() {
+   _n_setup
+-  N_TOK="" _n_run
+-  assert_eq 2 "$N_RC" "missing token exit code"
+-  assert_contains "$N_OUT" "TRILIUM_MCP_TOKEN" "names missing variable"
+-  assert_contains "$N_OUT" "INVALID_CONFIG" "explains the symptom"
++  N_VAULT_DIR="$T/no-such-vault" _n_run
++  assert_eq 2 "$N_RC" "missing vault exit code"
++  assert_contains "$N_OUT" "NOTES_DIR" "names NOTES_DIR"
+   assert_eq 0 "$(wc -l < "$N_CALLS" | tr -d ' ')" "agent not called"
+-  N_URL="" N_TOK="" _n_run
+-  assert_contains "$N_OUT" "TRILIUM_MCP_URL, TRILIUM_MCP_TOKEN" "names both"
+-  case "$N_OUT$(cat "$N_DIR/.notes.log")" in *"$_n_TOKEN"*) fail "token leaked" ;; *) ok ;; esac
++  case "$N_OUT" in *TRILIUM*) fail "no Trilium mention expected" ;; *) ok ;; esac
++}
++
++test_notes_run_prompt_targets_vault_and_transcript_check() {
++  _n_setup
++  cat > "$N_BIN/agent" <<EOS
++#!/usr/bin/env bash
++echo "\$MEETING_NOTES_PROMPT" > "$T/prompt"
++echo "NOTE_TITLE: t"
++EOS
++  _n_run
++  assert_contains "$(cat "$T/prompt")" "NOTE_PATH:" "prompt asks for NOTE_PATH"
++  assert_contains "$(cat "$T/prompt")" "$N_VAULT/work/Meetings" "prompt names the meetings folder"
++  case "$(cat "$T/prompt")" in *NOTE_ID*|*Trilium*) fail "stale Trilium wording" ;; *) ok ;; esac
++}
++
++test_notes_run_agent_gets_vault_access_in_default_command() {
++  _n_setup
++  mkdir -p "$T/fakebin"
++  printf '#!/usr/bin/env bash\npwd -P > "%s"\nfor a in "$@"; do printf "%%s\\n" "$a"; done > "%s"\necho "NOTE_TITLE: t"\n' "$T/claude.pwd" "$T/claude.args" > "$T/fakebin/claude"
++  chmod +x "$T/fakebin/claude"
++  N_OUT="$(PATH="$T/fakebin:$PATH" MEETING_NOTES_DIR="$N_DIR" MEETING_NOTES_TIMEOUT=20 TMPDIR="$T" \
++    NOTES_DIR="$N_VAULT" "$_n_RUN" "$N_TR" 2>&1)"; N_RC=$?
++  assert_eq 0 "$N_RC" "default command runs"
++  local args vault; args="$(cat "$T/claude.args")"; vault="$(cd "$N_VAULT" && pwd -P)"
++  assert_eq "$vault" "$(cat "$T/claude.pwd")" "claude starts in the vault root"
++  assert_contains "$args" "$vault" "vault added as directory"
++  assert_contains "$args" "Write(/$vault/work/Meetings/**)" "Write scoped to work/Meetings"
++  assert_contains "$args" "Edit(/$vault/work/Meetings/**)" "Edit scoped to work/Meetings"
++  case "$args" in *$'\nWrite\n'*|*$'\nEdit\n'*) fail "Write/Edit must not be unscoped" ;; *) ok ;; esac
++  assert_contains "$args" "Read" "read allowed"
++  case "$args" in *bypass*|*dangerously*|*Bash*) fail "no bypass mode and no Bash" ;; *) ok ;; esac
++}
++
++test_notes_run_skips_transcript_already_in_vault() {
++  _n_setup
++  mkdir -p "$N_VAULT/work/Meetings"
++  printf -- '---\ndescription: d\ntags: [meeting]\nupdated: 2026-01-01\ntranscript: meeting-2026-01-01-1000.txt\n---\n' > "$N_VAULT/work/Meetings/2026-01-01 Standup.md"
++  cat > "$N_BIN/agent" <<EOS
++#!/usr/bin/env bash
++echo "\$MEETING_NOTES_PROMPT" > "$T/prompt"
++echo "NOTE_TITLE: t"
++EOS
++  _n_run
++  # the agent decides "already processed"; the prompt must tell it where and how to check
++  assert_contains "$(cat "$T/prompt")" "transcript: meeting-2026-01-01-1000.txt" "prompt carries the transcript: check"
++  assert_contains "$(cat "$T/prompt")" "already" "prompt covers already-processed transcripts"
++  assert_contains "$(cat "$T/prompt")" "no pair" "prompt: no NOTE lines when skipped"
++  assert_contains "$(cat "$ROOT/shared/agents/meeting-notes.md")" 'Grep tool with a literal (fixed-string) match for `transcript: <filename>`' "agent uses a literal Grep match"
++  # the runner reports a skipped transcript without a NOTE_PATH line and does not fail
++  assert_eq 0 "$N_RC" "skip run succeeds"
++  grep -q '^NOTE_PATH:' "$N_DIR/meeting-2026-01-01-1000.report.md" && fail "skipped transcript must have no NOTE_PATH" || ok
+ }
+ 
+ test_notes_run_usage() {
+   _n_setup
+   _n_run "$N_DIR/nope.txt"
+   assert_eq 2 "$N_RC" "missing transcript"
+ }
+ 
+ test_notes_run_report_without_note_id() {
+   _n_setup
+   : > "$T/agent-noid"
+   _n_run
+   assert_eq 0 "$N_RC" "still success"
+-  assert_contains "$(cat "$N_DIR/.notes.log")" "no NOTE_ID" "warns in log"
++  assert_contains "$(cat "$N_DIR/.notes.log")" "no NOTE_PATH" "warns in log"
+   # notify then sends a notification without link
+   : > "$T/ns.calls"
+   printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "$T/ns.calls" > "$N_BIN/notify-send"
+   chmod +x "$N_BIN/notify-send"
+-  PATH="$N_BIN:$PATH" TRILIUM_URL="http://trilium.example" "$_n_NOTIFY" "$N_DIR/meeting-2026-01-01-1000.report.md"
++  PATH="$N_BIN:$PATH" "$_n_NOTIFY" "$N_DIR/meeting-2026-01-01-1000.report.md"
+   assert_contains "$(cat "$T/ns.calls")" "Notatka gotowa" "notification sent"
+   assert_contains "$(cat "$T/ns.calls")" "Standup 2026-01-01" "title in body"
+   case "$(cat "$T/ns.calls")" in *"http://"*) fail "no link expected" ;; *) ok ;; esac
+ }
+ 
+ _n_notify_fakes() {
+   mkdir -p "$N_BIN"
+   : > "$T/ns.calls"; : > "$T/xo.calls"
+   # $1 = "action" makes the fake notify-send advertise --action and answer "open"
+   cat > "$N_BIN/notify-send" <<EOS
+ #!/usr/bin/env bash
+ case "\$1" in --help) echo "  -A, --action=[NAME=]Text"; exit 0 ;; esac
+ echo "\$*" >> "$T/ns.calls"
+ $( [ "${1:-}" = action ] && echo 'echo open' )
+ EOS
+   printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "$T/xo.calls" > "$N_BIN/xdg-open"
+   chmod +x "$N_BIN/notify-send" "$N_BIN/xdg-open"
+-  printf 'x\nNOTE_TITLE: Planning\nNOTE_ID: id42\n' > "$T/r.report.md"
++  printf 'x\nNOTE_TITLE: Planning\nNOTE_PATH: /v/work/Meetings/2026-01-01 Planning.md\n' > "$T/r.report.md"
+ }
+ 
+-test_notify_link_and_action() {
++test_notify_names_file_and_opens_it() {
+   _n_setup
+   _n_notify_fakes action
+-  PATH="$N_BIN:$PATH" TRILIUM_URL="http://trilium.example/" MEETING_NOTIFY_SYNC=1 "$_n_NOTIFY" "$T/r.report.md"
+-  assert_contains "$(cat "$T/ns.calls")" "http://trilium.example/#root/id42" "link in body"
++  PATH="$N_BIN:$PATH" MEETING_NOTIFY_SYNC=1 "$_n_NOTIFY" "$T/r.report.md"
++  assert_contains "$(cat "$T/ns.calls")" "2026-01-01 Planning.md" "file name in body"
+   assert_contains "$(cat "$T/ns.calls")" "--action" "action passed"
+-  assert_contains "$(cat "$T/xo.calls")" "http://trilium.example/#root/id42" "xdg-open called"
++  assert_contains "$(cat "$T/xo.calls")" "/v/work/Meetings/2026-01-01 Planning.md" "xdg-open opens the file"
+ }
+ 
+ test_notify_without_action_support() {
+   _n_setup
+   _n_notify_fakes
+-  PATH="$N_BIN:$PATH" TRILIUM_URL="http://t" MEETING_NOTIFY_SYNC=1 "$_n_NOTIFY" "$T/r.report.md"
+-  assert_contains "$(cat "$T/ns.calls")" "http://t/#root/id42" "link in body"
++  PATH="$N_BIN:$PATH" MEETING_NOTIFY_SYNC=1 "$_n_NOTIFY" "$T/r.report.md"
++  assert_contains "$(cat "$T/ns.calls")" "2026-01-01 Planning.md" "file name in body"
+   assert_eq "" "$(cat "$T/xo.calls")" "xdg-open not called"
+ }
+ 
+-test_notify_without_trilium_url_or_notify_send() {
++test_notify_without_note_path_or_notify_send() {
+   _n_setup
+   _n_notify_fakes
+-  PATH="$N_BIN:$PATH" TRILIUM_URL="" "$_n_NOTIFY" "$T/r.report.md"
+-  case "$(cat "$T/ns.calls")" in *"#root"*) fail "no link expected" ;; *) ok ;; esac
++  printf 'x\nNOTE_TITLE: Planning\n' > "$T/r.report.md"
++  PATH="$N_BIN:$PATH" "$_n_NOTIFY" "$T/r.report.md"
++  case "$(cat "$T/ns.calls")" in *".md"*) fail "no file expected" ;; *) ok ;; esac
+   assert_contains "$(cat "$T/ns.calls")" "Planning" "title only"
+   # no notify-send at all: silent, exit 0 (restricted PATH keeps the real one out)
+   rm "$N_BIN/notify-send"
+   local out rc
+   out="$(PATH="$N_BIN:/usr/bin:/bin" "$_n_NOTIFY" "$T/r.report.md" 2>&1)"; rc=$?
+   assert_eq 0 "$rc" "silent skip exit code"
+   assert_eq "" "$out" "no output"
+ }
+diff --git a/tests/test_notes_sync.sh b/tests/test_notes_sync.sh
+new file mode 100644
+index 0000000..5e74ac0
+--- /dev/null
++++ b/tests/test_notes_sync.sh
+@@ -0,0 +1,234 @@
++#!/usr/bin/env bash
++# Tests for tools/bin/notes-sync. Remotes are local bare repos under $T; no network, no ssh.
++
++ns() { bash "$ROOT/tools/bin/notes-sync" "$@"; }
++
++ns_git_env() {
++  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
++  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
++}
++
++# ns_setup: bare remote $T/remote.git, clones $T/a and $T/b, with a pushed first commit.
++ns_setup() {
++  ns_git_env
++  git init -q --bare -b main "$T/remote.git"
++  git clone -q "$T/remote.git" "$T/a" 2> /dev/null
++  git -C "$T/a" checkout -q -b main 2> /dev/null
++  printf 'work/\n' > "$T/a/.gitignore"
++  printf 'line one\nline two\n' > "$T/a/shared.md"
++  git -C "$T/a" add -A
++  git -C "$T/a" commit -q -m init
++  git -C "$T/a" push -q -u origin main 2> /dev/null
++  git clone -q "$T/remote.git" "$T/b" 2> /dev/null
++}
++
++ns_remote_count() { git -C "$T/remote.git" log --format=%s main | grep -c '^sync$'; }
++
++test_notes_sync_commits_and_pushes_changes() {
++  ns_setup
++  printf 'hello\n' > "$T/a/new.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  assert_eq 1 "$(ns_remote_count)" "remote has one sync commit"
++  assert_eq "" "$(git -C "$T/a" status --porcelain)" "tree is clean"
++}
++
++test_notes_sync_noop_when_clean() {
++  ns_setup
++  local before after rc=0
++  before="$(git -C "$T/a" rev-parse HEAD)"
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  after="$(git -C "$T/a" rev-parse HEAD)"
++  assert_eq 0 "$rc" "exit code"
++  assert_eq "$before" "$after" "no new commit"
++}
++
++test_notes_sync_blocks_secret_without_leaking_value() {
++  ns_setup
++  local before out rc=0
++  before="$(git -C "$T/a" rev-parse HEAD)"
++  printf 'fine\ntoken = abcdefgh12345678\n' > "$T/a/creds.md"
++  out="$(ns --root "$T/a" 2>&1)" || rc=$?
++  assert_eq 1 "$rc" "exit code"
++  assert_eq "$before" "$(git -C "$T/a" rev-parse HEAD)" "nothing committed"
++  assert_eq "" "$(git -C "$T/a" diff --cached --name-only)" "index is unstaged"
++  assert_contains "$out" "creds.md:2" "file and line are named"
++  case $out in *abcdefgh12345678*) fail "output leaks the secret value" ;; *) ok ;; esac
++}
++
++test_notes_sync_conflict_aborts_cleanly() {
++  ns_setup
++  printf 'line one\nremote change\n' > "$T/a/shared.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  printf 'line one\nlocal change\n' > "$T/b/shared.md"
++  git -C "$T/b" add -A
++  git -C "$T/b" commit -q -m local
++  local rc=0
++  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
++  assert_eq 2 "$rc" "exit code"
++  [ -f "$T/b/.sync-notice" ] && ok || fail ".sync-notice missing"
++  [ -d "$T/b/.git/rebase-merge" ] || [ -d "$T/b/.git/rebase-apply" ] && fail "rebase still in progress" || ok
++  assert_contains "$(cat "$T/b/shared.md")" "local change" "local edit intact"
++  assert_eq "" "$(git -C "$T/b" status --porcelain | grep -v '^??')" "no conflicted or modified files"
++}
++
++test_notes_sync_autostash_conflict_keeps_local_edit_in_stash() {
++  ns_setup
++  printf 'line one\nremote change\n' > "$T/a/shared.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  printf 'line one\nlocal change\n' > "$T/b/shared.md"
++  local rc=0
++  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
++  assert_eq 2 "$rc" "exit code"
++  [ -f "$T/b/.sync-notice" ] && ok || fail ".sync-notice missing"
++  assert_contains "$(git -C "$T/b" stash show -p 2> /dev/null)" "local change" "edit is kept in the stash"
++  assert_eq "" "$(git -C "$T/b" diff --name-only --diff-filter=U)" "no unmerged files"
++}
++
++test_notes_sync_refuses_when_work_not_ignored() {
++  ns_setup
++  local before rc=0
++  : > "$T/a/.gitignore"
++  git -C "$T/a" add -A
++  git -C "$T/a" commit -q -m noignore
++  before="$(git -C "$T/a" rev-parse HEAD)"
++  printf 'x\n' > "$T/a/new.md"
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 3 "$rc" "exit code"
++  assert_eq "$before" "$(git -C "$T/a" rev-parse HEAD)" "nothing committed"
++  assert_eq "" "$(git -C "$T/a" diff --cached --name-only)" "nothing staged"
++}
++
++test_notes_sync_never_publishes_work_directory() {
++  ns_setup
++  mkdir -p "$T/a/work"
++  printf 'private\n' > "$T/a/work/x.md"
++  printf 'public\n' > "$T/a/pub.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  local files
++  files="$(git -C "$T/remote.git" ls-tree -r --name-only main)"
++  assert_contains "$files" "pub.md" "public note is pushed"
++  case $files in *work*) fail "work/ reached the remote" ;; *) ok ;; esac
++}
++
++test_notes_sync_handles_spaces_and_polish_names() {
++  ns_setup
++  mkdir -p "$T/a/Zażółć gęślą"
++  printf 'x\n' > "$T/a/Zażółć gęślą/jaźń notatka.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  assert_eq 1 "$(ns_remote_count)" "synced"
++  assert_contains "$(git -C "$T/remote.git" ls-tree -r --name-only -z main | tr '\0' '\n')" "jaźń notatka.md" "file is on the remote"
++}
++
++test_notes_sync_pull_only_leaves_local_changes_uncommitted() {
++  ns_setup
++  printf 'remote file\n' > "$T/a/fromA.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  printf 'local only\n' > "$T/b/local.md"
++  local rc=0
++  ns --root "$T/b" --pull-only > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  [ -f "$T/b/fromA.md" ] && ok || fail "pull did not bring remote file"
++  assert_eq "?? local.md" "$(git -C "$T/b" status --porcelain)" "local change stays uncommitted"
++  assert_eq 1 "$(ns_remote_count)" "no extra commit on remote"
++}
++
++test_notes_sync_without_remote_commits_locally() {
++  ns_git_env
++  mkdir "$T/solo"
++  git -C "$T/solo" init -q
++  printf 'work/\n' > "$T/solo/.gitignore"
++  printf 'a\n' > "$T/solo/a.md"
++  local rc=0
++  ns --root "$T/solo" > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  assert_eq "sync" "$(git -C "$T/solo" log -1 --format=%s)" "committed locally"
++}
++
++test_notes_sync_stale_lock_is_ignored_fresh_lock_skips() {
++  ns_setup
++  printf 'x\n' > "$T/a/new.md"
++  mkdir "$T/a/.git/notes-sync.lock"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "fresh lock: exit code"
++  assert_eq 0 "$(ns_remote_count)" "fresh lock: no work done"
++  touch -t 202001010000 "$T/a/.git/notes-sync.lock"
++  rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "stale lock: exit code"
++  assert_eq 1 "$(ns_remote_count)" "stale lock: work done"
++  [ -d "$T/a/.git/notes-sync.lock" ] && fail "lock left behind" || ok
++}
++
++# ns_diverge: a pushes a change to shared.md; b has a conflicting local commit (not yet synced).
++ns_diverge() {
++  ns_setup
++  printf 'line one\nremote change\n' > "$T/a/shared.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  printf 'line one\nlocal change\n' > "$T/b/shared.md"
++  git -C "$T/b" add -A
++  git -C "$T/b" commit -q -m local
++}
++
++test_notes_sync_leaves_unfinished_manual_merge_alone() {
++  ns_diverge
++  git -C "$T/b" pull -q --no-rebase > /dev/null 2>&1
++  printf 'line one\nmy resolution\n' > "$T/b/shared.md"
++  local rc=0
++  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
++  assert_eq 2 "$rc" "exit code"
++  [ -f "$T/b/.git/MERGE_HEAD" ] && ok || fail "MERGE_HEAD was removed"
++  assert_contains "$(cat "$T/b/shared.md")" "my resolution" "resolution intact"
++  [ -f "$T/b/.sync-notice" ] && ok || fail ".sync-notice missing"
++  assert_eq 1 "$(ns_remote_count)" "nothing pushed beyond a's sync"
++}
++
++test_notes_sync_leaves_manual_rebase_alone() {
++  ns_diverge
++  git -C "$T/b" pull -q --rebase > /dev/null 2>&1
++  local before rc=0
++  before="$(git -C "$T/b" rev-parse HEAD)"
++  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
++  assert_eq 2 "$rc" "exit code"
++  { [ -d "$T/b/.git/rebase-merge" ] || [ -d "$T/b/.git/rebase-apply" ]; } && ok || fail "manual rebase was aborted"
++  assert_eq "$before" "$(git -C "$T/b" rev-parse HEAD)" "no commit made during the rebase"
++}
++
++test_notes_sync_second_run_keeps_stash_and_notice() {
++  ns_setup
++  printf 'line one\nremote change\n' > "$T/a/shared.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  printf 'line one\nlocal change\n' > "$T/b/shared.md"
++  ns --root "$T/b" > /dev/null 2>&1
++  local rc=0
++  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
++  assert_eq 2 "$rc" "second run exit code"
++  [ -f "$T/b/.sync-notice" ] && ok || fail "notice was deleted while the stash exists"
++  assert_contains "$(git -C "$T/b" stash show -p 2> /dev/null)" "local change" "edit still in the stash"
++}
++
++test_notes_sync_refuses_when_work_files_are_tracked() {
++  ns_setup
++  mkdir -p "$T/a/work"
++  printf 'v1\n' > "$T/a/work/w.md"
++  git -C "$T/a" add -f work/w.md
++  git -C "$T/a" commit -q -m track
++  printf 'v2 secret-ish\n' > "$T/a/work/w.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 3 "$rc" "exit code"
++  assert_eq 0 "$(ns_remote_count)" "no sync commit pushed"
++}
++
++test_notes_sync_blocks_secret_on_line_starting_with_plus_plus() {
++  ns_setup
++  printf '++ token = abcdefgh12345678\n' > "$T/a/odd.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 1 "$rc" "exit code"
++  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
++}
+diff --git a/tools/bin/meeting-notes-run b/tools/bin/meeting-notes-run
+index 07a6b3b..c3f01f3 100755
+--- a/tools/bin/meeting-notes-run
++++ b/tools/bin/meeting-notes-run
+@@ -1,70 +1,74 @@
+ #!/usr/bin/env bash
+ # meeting-notes-run <transcript.txt>: run the meeting-notes agent on one transcript.
+ #
+ # Writes meeting-X.report.md next to the transcript and, only on success, the marker
+ # meeting-X.notes-done. A second run for the same transcript does nothing (exit 0).
+ # The agent must NOT create Todoist tasks; it returns proposals in its report, and the
+-# last report lines are `NOTE_TITLE: ...` / `NOTE_ID: ...` (read by meeting-notify).
++# last report lines are `NOTE_TITLE: ...` / `NOTE_PATH: ...` (read by meeting-notify).
++# The agent writes the note as a Markdown file in the vault, under work/Meetings/.
+ #
+ # Environment:
+ #   MEETING_NOTES_CMD      command run with `bash -c`; see DEFAULT_CMD below. It gets the
+ #                          prompt in $MEETING_NOTES_PROMPT and the path in $MEETING_NOTES_FILE,
+ #                          and must print its report on stdout.
+ #   MEETING_NOTES_TIMEOUT  seconds before the agent is killed (default 900)
+ #   MEETING_NOTES_DIR      transcript dir, holds .notes.log (default ~/notes)
+-#   TRILIUM_MCP_URL, TRILIUM_MCP_TOKEN
+-#                          required (only checked, values are never printed). When they are
+-#                          empty the Trilium MCP server fails with INVALID_CONFIG.
++#   NOTES_DIR              the notes vault (default ~/Notes); it must exist. The agent gets
++#                          write access to it; notes go to $NOTES_DIR/work/Meetings/.
+ # Exit codes: 0 done or already done, 1 agent failed or timed out (no marker),
+ #             2 usage or missing config, 3 another run holds the lock for this transcript.
+ set -u
+ 
+ # --- TO VERIFY ON UBUNTU (`claude --help`): the flags are NOT confirmed. -------------
+ # Open points: how to select the agent (`--agent meeting-notes`? or put "use the
+-# meeting-notes agent" in the prompt), how to allow the Trilium MCP tools without a
+-# prompt (`--allowedTools "mcp__trilium__*"`? `--permission-mode`?), and `-p` output
++# meeting-notes agent" in the prompt), whether `--add-dir` plus `--allowedTools` is
++# enough for the file tools to work without a prompt, and `-p` output
+ # format. Change only this line, or set MEETING_NOTES_CMD (e.g. in the EnvironmentFile).
+-DEFAULT_CMD='claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes'
++# Starts in the vault root. The vault and the transcript folder are added as directories;
++# Read, Glob and Grep are allowed, Write and Edit only under work/Meetings (rule path syntax
++# `//abs/path` = absolute, per the Claude Code permissions docs). No Bash, no bypass mode.
++# The transcript folder gets no write rule, so a headless write there is denied.
++DEFAULT_CMD='cd "$NOTES_DIR" && claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Glob Grep "Write(/$NOTES_DIR/work/Meetings/**)" "Edit(/$NOTES_DIR/work/Meetings/**)"'
+ # --------------------------------------------------------------------------------------
+ 
+-PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: create the Trilium meeting note. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_ID: <Trilium note id>".'
++PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: write the meeting note as a Markdown file in %s/work/Meetings. First check whether a note there already has the frontmatter line "transcript: %s"; if so, the transcript is already processed: write no note, say so in the report and output no pair of NOTE lines. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_PATH: <absolute path of the note file>".'
+ 
+ transcript="${1:-}"
+ if [ -z "$transcript" ] || [ ! -f "$transcript" ]; then
+   echo "usage: meeting-notes-run <transcript.txt>" >&2
+   exit 2
+ fi
+ tdir="$(cd "$(dirname "$transcript")" && pwd -P)"
+ base="$(basename "$transcript")"
+ stem="${base%.txt}"
+ transcript="$tdir/$base"
+ marker="$tdir/$stem.notes-done"
+ report="$tdir/$stem.report.md"
+-NOTES_DIR="${MEETING_NOTES_DIR:-$HOME/notes}"
+-mkdir -p "$NOTES_DIR" 2>/dev/null
+-LOG="$NOTES_DIR/.notes.log"
++MDIR="${MEETING_NOTES_DIR:-$HOME/notes}"
++mkdir -p "$MDIR" 2>/dev/null
++LOG="$MDIR/.notes.log"
+ TIMEOUT="${MEETING_NOTES_TIMEOUT:-900}"
+ CMD="${MEETING_NOTES_CMD:-$DEFAULT_CMD}"
+ 
+ log() { printf '%s %s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$stem" "$*" >> "$LOG" 2>/dev/null; }
+ say() { printf '%s\n' "$*" >&2; log "$*"; }
+ 
+ [ -e "$marker" ] && { log "already done, skipping"; exit 0; }
+ 
+-missing=""
+-[ -n "${TRILIUM_MCP_URL:-}" ] || missing="TRILIUM_MCP_URL"
+-[ -n "${TRILIUM_MCP_TOKEN:-}" ] || missing="${missing:+$missing, }TRILIUM_MCP_TOKEN"
+-if [ -n "$missing" ]; then
+-  say "missing or empty environment variable(s): $missing. The Trilium MCP server would fail with INVALID_CONFIG. Set them in the daemon's EnvironmentFile (e.g. ~/.config/meeting/env, chmod 600)."
++NOTES_DIR="${NOTES_DIR:-$HOME/Notes}"
++if [ ! -d "$NOTES_DIR" ]; then
++  say "the notes vault does not exist: $NOTES_DIR. Set NOTES_DIR to the vault directory (default ~/Notes)."
+   exit 2
+ fi
++NOTES_DIR="$(cd "$NOTES_DIR" && pwd -P)"
++mkdir -p "$NOTES_DIR/work/Meetings" 2>/dev/null || { say "cannot create $NOTES_DIR/work/Meetings"; exit 2; }
+ 
+ # --- lock (flock, or an mkdir lock when flock is missing, e.g. macOS) ------------------
+ lockbase="$tdir/.$stem.notes-lock"
+ lockdir=""
+ if command -v flock >/dev/null 2>&1; then
+   exec 9>"$lockbase"
+   flock -n 9 || { say "another run holds the lock, exiting"; exit 3; }
+ else
+   lockdir="$lockbase.d"
+   if ! mkdir "$lockdir" 2>/dev/null; then
+@@ -81,53 +85,52 @@ fi
+ tmp_out="$(mktemp "${TMPDIR:-/tmp}/notes-run.out.XXXXXX")"
+ tmp_err="$(mktemp "${TMPDIR:-/tmp}/notes-run.err.XXXXXX")"
+ cleanup() { rm -f "$tmp_out" "$tmp_err"; [ -n "$lockdir" ] && rm -rf "$lockdir"; }
+ trap cleanup EXIT
+ trap 'exit 130' INT TERM
+ 
+ [ -e "$marker" ] && { log "already done, skipping"; exit 0; }   # finished while we waited
+ 
+ # --- run the agent with a time limit ---------------------------------------------------
+ # shellcheck disable=SC2059
+-MEETING_NOTES_PROMPT="$(printf "$PROMPT_TEMPLATE" "$transcript")"
++MEETING_NOTES_PROMPT="$(printf "$PROMPT_TEMPLATE" "$transcript" "$NOTES_DIR" "$base")"
+ MEETING_NOTES_FILE="$transcript"
+-export MEETING_NOTES_PROMPT MEETING_NOTES_FILE
++MEETING_NOTES_TDIR="$tdir"
++export MEETING_NOTES_PROMPT MEETING_NOTES_FILE MEETING_NOTES_TDIR NOTES_DIR
+ log "start (timeout ${TIMEOUT}s)"
+ 
+ rc=0
+ if command -v timeout >/dev/null 2>&1; then
+   timeout "$TIMEOUT" bash -c "$CMD" > "$tmp_out" 2> "$tmp_err" < /dev/null
+   rc=$?
+ else
+   bash -c "$CMD" > "$tmp_out" 2> "$tmp_err" < /dev/null &
+   pid=$!
+   ( sleep "$TIMEOUT"; pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+   watcher=$!
+   wait "$pid"; rc=$?
+   kill "$watcher" 2>/dev/null; pkill -P "$watcher" 2>/dev/null
+   wait "$watcher" 2>/dev/null
+   # a killed command reports 143 (TERM); only call it a timeout if the limit was reached
+   [ "$rc" = 143 ] && rc=124
+ fi
+ 
+-# log the tail of stderr, with the token masked
+ errtail="$(tail -n 20 "$tmp_err" | tr -d '\r')"
+-errtail="${errtail//"${TRILIUM_MCP_TOKEN}"/***}"
+ 
+ if [ "$rc" != 0 ]; then
+   if [ "$rc" = 124 ]; then say "agent timed out after ${TIMEOUT}s, no marker written"
+   else say "agent failed with exit code $rc, no marker written"; fi
+   [ -n "$errtail" ] && printf '%s\n' "$errtail" | sed 's/^/  stderr: /' >> "$LOG"
+   exit 1
+ fi
+ if [ ! -s "$tmp_out" ]; then
+   say "agent produced an empty report, no marker written"
+   [ -n "$errtail" ] && printf '%s\n' "$errtail" | sed 's/^/  stderr: /' >> "$LOG"
+   exit 1
+ fi
+ 
+ cp "$tmp_out" "$report.part" && mv "$report.part" "$report" && : > "$marker" || { say "cannot write report or marker"; exit 1; }
+-if ! grep -q '^NOTE_ID:' "$report"; then
+-  log "warning: report has no NOTE_ID line"
++if ! grep -q '^NOTE_PATH:' "$report"; then
++  log "warning: report has no NOTE_PATH line"
+ fi
+ log "done, report $report"
+ exit 0
+diff --git a/tools/bin/meeting-notify b/tools/bin/meeting-notify
+index 3882132..ebb80db 100755
+--- a/tools/bin/meeting-notify
++++ b/tools/bin/meeting-notify
+@@ -1,38 +1,35 @@
+ #!/usr/bin/env bash
+ # meeting-notify <report.md>: desktop notification "Notatka gotowa" after meeting-notes-run.
+ #
+-# Reads the last NOTE_TITLE: and NOTE_ID: lines of the report (contract K6) and builds the
+-# link ${TRILIUM_URL}/#root/<NOTE_ID> (TRILIUM_URL = the Trilium web UI address, NOT
+-# TRILIUM_MCP_URL; the /#root/<id> form is not verified on the real server). Without
+-# TRILIUM_URL or NOTE_ID the notification has no link. No notify-send (macOS) = silent skip.
+-# When notify-send supports --action, a "open" button runs xdg-open in the background,
++# Reads the last NOTE_TITLE: and NOTE_PATH: lines of the report (contract K6). The body names
++# the note's file; the "open" action opens that file with xdg-open. Without NOTE_PATH the
++# notification has the title only. No notify-send (macOS) = silent skip.
++# When notify-send supports --action, an "open" button runs xdg-open in the background,
+ # with a time limit (MEETING_NOTIFY_WAIT, default 60 s), so the caller is never blocked.
+ # Under systemd --user, notify-send needs DBUS_SESSION_BUS_ADDRESS; verify on Ubuntu.
+ # MEETING_NOTIFY_SYNC=1 waits for that background part (for tests). Always exits 0.
+ set -u
+ report="${1:-}"
+ [ -n "$report" ] && [ -f "$report" ] || { echo "usage: meeting-notify <report.md>" >&2; exit 0; }
+ command -v notify-send >/dev/null 2>&1 || exit 0
+ 
+ last() { grep "^$1:" "$report" | tail -n 1 | sed -e "s/^$1:[[:space:]]*//" -e 's/[[:space:]]*$//'; }
+ title="$(last NOTE_TITLE)"
+-id="$(last NOTE_ID)"
++path="$(last NOTE_PATH)"
+ [ -n "$title" ] || title="$(basename "$report" .report.md)"
+ 
+ link=""
+-if [ -n "${TRILIUM_URL:-}" ] && [ -n "$id" ]; then
+-  link="${TRILIUM_URL%/}/#root/$id"
+-fi
++[ -n "$path" ] && link="$path"
+ body="$title"
+ [ -n "$link" ] && body="$title
+-$link"
++$(basename "$link")"
+ 
+ wait_s="${MEETING_NOTIFY_WAIT:-60}"
+ if [ -n "$link" ] && command -v xdg-open >/dev/null 2>&1 \
+    && notify-send --help 2>&1 | grep -q -- '--action'; then
+   (
+     if command -v timeout >/dev/null 2>&1; then
+       choice="$(timeout "$wait_s" notify-send --action=open=Open --wait "Notatka gotowa" "$body" 2>/dev/null)"
+     else
+       choice="$(notify-send --action=open=Open --wait "Notatka gotowa" "$body" 2>/dev/null)"
+     fi
+diff --git a/tools/bin/notes-hook b/tools/bin/notes-hook
+new file mode 100755
+index 0000000..2e9b0bd
+--- /dev/null
++++ b/tools/bin/notes-hook
+@@ -0,0 +1,200 @@
++#!/usr/bin/env python3
++"""Single entry point for the notes hooks of Claude Code and OpenCode. Always fail-open.
++
++    notes-hook session-start
++    notes-hook after-write --session ID --path P
++    notes-hook before-stop --session ID [--stop-hook-active]
++    notes-hook claude <session-start|post-tool|stop>     (Claude Code hook JSON on stdin)
++
++Root: $NOTES_DIR or ~/Notes. State: ${XDG_STATE_HOME:-~/.local/state}/notes-hook/<session>.json.
++notes-index and notes-sync are found next to this script; NOTES_INDEX_BIN / NOTES_SYNC_BIN override.
++Standard library only.
++"""
++from __future__ import annotations
++
++import json
++import os
++import re
++import subprocess
++import sys
++import tempfile
++import time
++from pathlib import Path
++
++HERE = Path(os.path.realpath(__file__)).parent
++PULL_TIMEOUT = 10
++INDEX_TIMEOUT = 10
++SYNC_INTERVAL = 60
++NUDGE = {"decision": "block", "reason": "Store what is worth keeping in memory/, or say there is nothing."}
++RULES = """Notes rules (vault: {root}):
++- Before work, recall with rg over the vault (rg -i <topic> {root}) and read matching notes.
++- Store decisions and root causes (with their fix) as short notes in memory/.
++- Work notes go under work/; keep them out of memory/.
++- Give each note frontmatter with description, tags and updated so INDEX.md lists it.
++- Never store secrets, tokens or credentials."""
++
++
++def root_dir() -> Path:
++    return Path(os.environ.get("NOTES_DIR") or str(Path.home() / "Notes"))
++
++
++def tool(name: str, env: str) -> str:
++    return os.environ.get(env) or str(HERE / name)
++
++
++def state_dir() -> Path:
++    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
++    return Path(base) / "notes-hook"
++
++
++def state_path(session: str) -> Path:
++    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session or "")[:100].lstrip(".") or "default"
++    return state_dir() / (safe + ".json")
++
++
++def load_state(session: str) -> dict:
++    try:
++        data = json.loads(state_path(session).read_text(encoding="utf-8"))
++        return data if isinstance(data, dict) else {}
++    except Exception:
++        return {}
++
++
++def save_state(session: str, state: dict) -> None:
++    path = state_path(session)
++    path.parent.mkdir(parents=True, exist_ok=True)
++    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")
++    try:
++        with os.fdopen(fd, "w", encoding="utf-8") as fh:
++            json.dump(state, fh)
++        os.replace(tmp, path)
++    except Exception:
++        try:
++            os.unlink(tmp)
++        except OSError:
++            pass
++        raise
++
++
++def run_quiet(cmd: list, timeout: int) -> None:
++    try:
++        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
++                       stderr=subprocess.DEVNULL, timeout=timeout, check=False)
++    except Exception:
++        pass
++
++
++def session_start_text() -> str:
++    root = root_dir()
++    if not root.is_dir():
++        return ""
++    run_quiet([tool("notes-sync", "NOTES_SYNC_BIN"), "--root", str(root), "--pull-only"], PULL_TIMEOUT)
++    run_quiet([tool("notes-index", "NOTES_INDEX_BIN"), "--root", str(root)], INDEX_TIMEOUT)
++    parts = []
++    try:
++        index = (root / "INDEX.md").read_text(encoding="utf-8").strip()
++        if index:
++            parts.append(index)
++    except Exception:
++        pass
++    parts.append(RULES.format(root=root))
++    try:
++        notice = (root / ".sync-notice").read_text(encoding="utf-8").strip()
++        if notice:
++            parts.append(notice)
++    except Exception:
++        pass
++    return "\n\n".join(parts)
++
++
++def inside(root: Path, path: str) -> bool:
++    real_root = os.path.realpath(str(root))
++    real = os.path.realpath(path)
++    return real == real_root or real.startswith(real_root.rstrip(os.sep) + os.sep)
++
++
++def after_write(session: str, path: str) -> None:
++    root = root_dir()
++    state = load_state(session)
++    if root.is_dir() and inside(root, path):
++        state["stored"] = int(state.get("stored", 0)) + 1
++        run_quiet([tool("notes-index", "NOTES_INDEX_BIN"), "--root", str(root)], INDEX_TIMEOUT)
++        now = time.time()
++        if now - float(state.get("last_sync", 0) or 0) >= SYNC_INTERVAL:
++            state["last_sync"] = now
++            try:
++                subprocess.Popen([tool("notes-sync", "NOTES_SYNC_BIN"), "--root", str(root)],
++                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
++                                 stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
++            except Exception:
++                pass
++    else:
++        state["edited"] = int(state.get("edited", 0)) + 1
++    save_state(session, state)
++
++
++def before_stop(session: str, active: bool) -> bool:
++    """True when the nudge should be printed (and records that it was)."""
++    if active:
++        return False
++    state = load_state(session)
++    if state.get("nudged") or int(state.get("edited", 0)) <= 0 or int(state.get("stored", 0)) > 0:
++        return False
++    state["nudged"] = True
++    save_state(session, state)
++    return True
++
++
++def read_hook_json() -> dict:
++    try:
++        data = json.loads(sys.stdin.read())
++        return data if isinstance(data, dict) else {}
++    except Exception:
++        return {}
++
++
++def arg_value(argv: list, name: str) -> str:
++    return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else ""
++
++
++def claude(kind: str) -> None:
++    data = read_hook_json()
++    session = str(data.get("session_id") or "")
++    if kind == "session-start":
++        text = session_start_text()
++        if text:
++            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
++    elif kind == "post-tool":
++        ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
++        path = ti.get("file_path") or ti.get("notebook_path")
++        if session and isinstance(path, str) and path:
++            after_write(session, path)
++    elif kind == "stop":
++        if session and before_stop(session, bool(data.get("stop_hook_active"))):
++            print(json.dumps(NUDGE))
++
++
++def main(argv: list) -> int:
++    cmd = argv[0] if argv else ""
++    if cmd == "session-start":
++        text = session_start_text()
++        if text:
++            print(text)
++    elif cmd == "after-write":
++        session, path = arg_value(argv, "--session"), arg_value(argv, "--path")
++        if session and path:
++            after_write(session, path)
++    elif cmd == "before-stop":
++        if before_stop(arg_value(argv, "--session"), "--stop-hook-active" in argv):
++            print(json.dumps(NUDGE, separators=(",", ":")))
++    elif cmd == "claude" and len(argv) > 1:
++        claude(argv[1])
++    return 0
++
++
++if __name__ == "__main__":
++    try:
++        main(sys.argv[1:])
++    except BaseException:
++        pass
++    sys.exit(0)
+diff --git a/tools/bin/notes-index b/tools/bin/notes-index
+new file mode 100755
+index 0000000..18dd8f7
+--- /dev/null
++++ b/tools/bin/notes-index
+@@ -0,0 +1,150 @@
++#!/usr/bin/env python3
++"""Generate INDEX.md for the notes vault: one line per described note.
++
++    notes-index [--root DIR] [--max-lines N]
++
++Root defaults to $NOTES_DIR or ~/Notes. Writes <root>/INDEX.md atomically and prints its path.
++Line format: "- <relative path> — <description> [tag, tag]". Order: memory/, work/memory/, then the
++rest by `updated` descending, then path. Notes without a description are summed per top-level folder.
++Standard library only.
++"""
++from __future__ import annotations
++
++import argparse
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++SKIP_TOP = {"Templates", "Excalidraw", "Files", "docs"}
++
++
++def _strip_quotes(value: str) -> str:
++    value = value.strip()
++    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
++        return value[1:-1]
++    return value
++
++
++def parse_frontmatter(text: str) -> dict:
++    """Return description, tags and updated from leading frontmatter; {} when missing or malformed."""
++    lines = text.lstrip("﻿").splitlines()
++    if not lines or lines[0].strip() != "---":
++        return {}
++    end = None
++    for i in range(1, len(lines)):
++        if lines[i].strip() in ("---", "..."):
++            end = i
++            break
++    if end is None:
++        return {}
++    result = {"description": "", "tags": [], "updated": ""}
++    key = None
++    for line in lines[1:end]:
++        if line[:1] in (" ", "\t") or line.lstrip().startswith("- "):
++            if key == "tags" and line.strip().startswith("- "):
++                tag = _strip_quotes(line.strip()[2:])
++                if tag:
++                    result["tags"].append(tag)
++            continue
++        if ":" not in line:
++            key = None
++            continue
++        name, _, value = line.partition(":")
++        key = name.strip().lower()
++        value = value.strip()
++        if key == "description":
++            result["description"] = _strip_quotes(value)
++        elif key == "updated":
++            result["updated"] = _strip_quotes(value)
++        elif key == "tags":
++            if value.startswith("[") and value.endswith("]"):
++                value = value[1:-1]
++            result["tags"] = [t for t in (_strip_quotes(p) for p in value.split(",")) if t]
++    result["description"] = " ".join(result["description"].split())
++    return result
++
++
++def _walk(root: Path):
++    for dirpath, dirnames, filenames in os.walk(root):
++        rel_dir = Path(dirpath).relative_to(root)
++        dirnames[:] = sorted(
++            d for d in dirnames
++            if not d.startswith(".") and not (rel_dir == Path(".") and d in SKIP_TOP)
++        )
++        for name in sorted(filenames):
++            if not name.endswith(".md") or name.startswith("."):
++                continue
++            if rel_dir == Path(".") and name == "INDEX.md":
++                continue
++            yield Path(dirpath) / name
++
++
++def _group(rel: str) -> int:
++    if rel.startswith("memory/"):
++        return 0
++    if rel.startswith("work/memory/"):
++        return 1
++    return 2
++
++
++def build_index(root: Path, max_lines: int = 100) -> str:
++    root = Path(root)
++    described = []  # (group, updated, rel, line)
++    undescribed = {}  # folder -> count
++    for path in _walk(root):
++        rel = path.relative_to(root).as_posix()
++        try:
++            meta = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
++        except OSError:
++            continue
++        if meta.get("description"):
++            tags = meta["tags"]
++            line = "- %s — %s" % (rel, meta["description"])
++            if tags:
++                line += " [%s]" % ", ".join(tags)
++            described.append((_group(rel), meta["updated"], rel, line))
++        else:
++            top = rel.split("/", 1)[0] + "/" if "/" in rel else "(root)/"
++            undescribed[top] = undescribed.get(top, 0) + 1
++    # Group asc; for the rest `updated` desc then path asc. Two stable sorts.
++    described.sort(key=lambda e: e[2])
++    described.sort(key=lambda e: e[1], reverse=True)
++    described.sort(key=lambda e: e[0])
++    entries = [(e[3], 1) for e in described]
++    for folder in sorted(undescribed):
++        n = undescribed[folder]
++        entries.append(("- %s — %d %s without description (search with rg)" % (folder, n, "note" if n == 1 else "notes"), n))
++    max_lines = max(max_lines, 1)
++    if len(entries) > max_lines:
++        keep = max(max_lines - 1, 0)
++        dropped = sum(n for _, n in entries[keep:])
++        entries = entries[:keep] + [("- … %d more notes (use rg)" % dropped, 0)]
++    return "".join(line + "\n" for line, _ in entries)
++
++
++def main(argv=None) -> int:
++    parser = argparse.ArgumentParser(description="Generate INDEX.md for the notes vault.")
++    parser.add_argument("--root", default=os.environ.get("NOTES_DIR") or str(Path.home() / "Notes"))
++    parser.add_argument("--max-lines", type=int, default=100)
++    args = parser.parse_args(argv)
++    root = Path(args.root).expanduser()
++    if not root.is_dir():
++        print("notes-index: not a directory: %s" % root, file=sys.stderr)
++        return 1
++    content = build_index(root, args.max_lines)
++    fd, tmp = tempfile.mkstemp(prefix=".INDEX.", suffix=".tmp", dir=str(root))
++    try:
++        with os.fdopen(fd, "w", encoding="utf-8") as fh:
++            fh.write(content)
++        os.replace(tmp, root / "INDEX.md")
++    except BaseException:
++        if os.path.exists(tmp):
++            os.unlink(tmp)
++        raise
++    print(root / "INDEX.md")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tools/bin/notes-sync b/tools/bin/notes-sync
+new file mode 100755
+index 0000000..88e461c
+--- /dev/null
++++ b/tools/bin/notes-sync
+@@ -0,0 +1,158 @@
++#!/usr/bin/env bash
++# Sync the notes vault (a git repo) through its remote.
++#
++#   notes-sync [--root DIR] [--pull-only]
++#
++# Root defaults to $NOTES_DIR or ~/Notes. work/ must be git-ignored; it is never committed or pushed.
++# Exit codes: 0 done or nothing to do, 1 secret found (nothing committed), 2 conflict (aborted,
++# <root>/.sync-notice written), 3 unsafe setup (work/ not ignored).
++set -u
++
++root="${NOTES_DIR:-$HOME/Notes}"
++pull_only=0
++while [ $# -gt 0 ]; do
++  case $1 in
++    --root) root="${2:?--root needs a directory}"; shift 2 ;;
++    --pull-only) pull_only=1; shift ;;
++    *) echo "notes-sync: unknown argument: $1" >&2; exit 64 ;;
++  esac
++done
++
++export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ConnectTimeout=5 -o BatchMode=yes"
++export GIT_TERMINAL_PROMPT=0
++
++g() { git -C "$root" -c core.quotepath=off "$@"; }
++
++[ -d "$root/.git" ] || { echo "notes-sync: $root is not a git repository" >&2; exit 0; }
++
++if ! g check-ignore -q work/x; then
++  echo "notes-sync: refusing to run, work/ is not git-ignored in $root" >&2
++  exit 3
++fi
++
++# Tracked files are not covered by gitignore: they would still be staged and pushed.
++if [ -n "$(g ls-files -- work/ | head -n 1)" ]; then
++  echo "notes-sync: refusing to run, files under work/ are tracked in $root" >&2
++  exit 3
++fi
++
++# Keep the notice file out of commits.
++exclude="$root/.git/info/exclude"
++mkdir -p "$root/.git/info"
++grep -qxF '.sync-notice' "$exclude" 2> /dev/null || printf '.sync-notice\n' >> "$exclude"
++
++# Lock: a directory, stale after 300 s.
++lock="$root/.git/notes-sync.lock"
++if ! mkdir "$lock" 2> /dev/null; then
++  if [ -n "$(find "$lock" -maxdepth 0 -mmin +5 2> /dev/null)" ]; then
++    rm -rf "$lock"
++    mkdir "$lock" 2> /dev/null || exit 0
++  else
++    exit 0
++  fi
++fi
++trap 'rmdir "$lock" 2> /dev/null' EXIT
++
++remote="$(g remote | head -n 1)"
++
++gitdir="$(g rev-parse --git-dir)"
++case $gitdir in /*) ;; *) gitdir="$root/$gitdir" ;; esac
++stashmark="$gitdir/notes-sync.stash"
++
++# A stash left by an earlier conflict still holds the user's edit: keep the notice, do nothing.
++if [ -f "$stashmark" ]; then
++  if g stash list --format=%H | grep -qxF "$(cat "$stashmark")"; then
++    echo "notes-sync: an earlier conflict left your edit in git stash; resolve it first (see .sync-notice)" >&2
++    exit 2
++  fi
++  rm -f "$stashmark"
++fi
++
++# Never touch an operation the user has in progress.
++busy=""
++for m in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
++  [ -e "$gitdir/$m" ] && busy="$m"
++done
++[ -n "$(g diff --name-only --diff-filter=U | head -n 1)" ] && busy="unmerged files"
++g symbolic-ref -q HEAD > /dev/null 2>&1 || busy="detached HEAD"
++if [ -n "$busy" ]; then
++  printf 'notes-sync: skipped, a git operation is in progress in %s (%s). Finish it by hand.\n' "$root" "$busy" > "$root/.sync-notice"
++  echo "notes-sync: git operation in progress ($busy), nothing touched" >&2
++  exit 2
++fi
++rm -f "$root/.sync-notice"
++stash_before="$(g stash list | wc -l | tr -d ' ')"
++
++# Pull
++if [ -n "$remote" ] && g rev-parse --abbrev-ref '@{u}' > /dev/null 2>&1; then
++  if ! pull_out="$(g pull --rebase --autostash -q 2>&1)"; then
++    if [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ]; then
++      g rebase --abort > /dev/null 2>&1
++      printf 'notes-sync: rebase conflict on %s; aborted, local files untouched. Resolve by hand.\n' "$(date +%F)" > "$root/.sync-notice"
++      echo "notes-sync: conflict, rebase aborted" >&2
++      exit 2
++    fi
++    echo "notes-sync: pull failed (offline?): $(printf '%s' "$pull_out" | head -n 1)" >&2
++  fi
++fi
++
++if [ -n "$(g diff --name-only --diff-filter=U | head -n 1)" ]; then
++  # Autostash could not be re-applied. Reset only when this run's pull created that stash.
++  if [ "$(g stash list | wc -l | tr -d ' ')" -gt "$stash_before" ]; then
++    g rev-parse 'stash@{0}' > "$stashmark"
++    g reset -q --hard HEAD
++    printf 'notes-sync: local edits conflict with remote changes; they are kept in `git stash` in %s.\n' "$root" > "$root/.sync-notice"
++    echo "notes-sync: conflict, local edits kept in git stash" >&2
++  else
++    printf 'notes-sync: unmerged files in %s; nothing touched.\n' "$root" > "$root/.sync-notice"
++    echo "notes-sync: unmerged files, nothing touched" >&2
++  fi
++  exit 2
++fi
++
++[ "$pull_only" -eq 1 ] && exit 0
++
++g add -A
++if g diff --cached --quiet; then
++  staged=0
++else
++  staged=1
++fi
++
++# Secret scan on the staged diff; prints file:line only.
++if [ "$staged" -eq 1 ]; then
++  found=0
++  shopt -s nocasematch
++  while IFS=$'\t' read -r f n content; do
++    hit=0
++    if [[ $content =~ -----BEGIN[[:space:]A-Z]*PRIVATE[[:space:]]KEY----- ]]; then hit=1
++    elif [[ $content =~ AKIA[0-9A-Z]{16} ]]; then hit=1
++    elif [[ $content =~ (ghp_|sk-)[A-Za-z0-9_-]{20,} ]]; then hit=1
++    elif [[ $content =~ (password|secret|token|api_key)[^[:space:]]*[[:space:]]*[:=][[:space:]]*[^[:space:]]{8,} ]]; then hit=1
++    fi
++    if [ "$hit" -eq 1 ]; then
++      echo "notes-sync: possible secret at $f:$n" >&2
++      found=1
++    fi
++  done < <(g diff --cached -U0 --no-color | awk '
++    /^diff --git / { hdr = 1; next }
++    hdr && /^\+\+\+ / { f = substr($0, 7); sub(/\t.*$/, "", f); next }
++    /^@@ / { hdr = 0; s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
++    !hdr && /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }')
++  shopt -u nocasematch
++  if [ "$found" -eq 1 ]; then
++    g reset -q
++    exit 1
++  fi
++  g commit -q -m sync || exit 0
++fi
++
++# Push
++if [ -n "$remote" ]; then
++  if g rev-parse --abbrev-ref '@{u}' > /dev/null 2>&1; then
++    g push -q 2> /dev/null || echo "notes-sync: push failed, will retry next run" >&2
++  else
++    g push -q -u "$remote" HEAD 2> /dev/null || echo "notes-sync: push failed, will retry next run" >&2
++  fi
++fi
++exit 0
+diff --git a/tools/lib/agent_guard/rules.py b/tools/lib/agent_guard/rules.py
+index 461d74f..b3d882c 100644
+--- a/tools/lib/agent_guard/rules.py
++++ b/tools/lib/agent_guard/rules.py
+@@ -312,20 +312,37 @@ def _is_secret(path: str, policy: dict, ctx: Ctx) -> bool:
+     for form in _forms(path):
+         if any(fnmatch.fnmatchcase(os.path.basename(form), e) for e in policy.get("secretExcept", [])):
+             continue
+         for pat in policy.get("secretPaths", []):
+             glob = "*/" + pat[3:] if pat.startswith("**/") else _expand_home(pat, ctx)
+             if fnmatch.fnmatchcase(form, glob):
+                 return True
+     return False
+ 
+ 
++def _write_allowed(path: str, policy: dict, ctx: Ctx) -> bool:
++    """True when the path is lexically and really under a writeAllowed root and not under a
++    writeAllowedExcept path. A root that resolves outside its own parent widens nothing."""
++    # Case-insensitive: the default macOS filesystem folds letter case, so .GIT is .git.
++    excepts = [r.casefold() for p in policy.get("writeAllowedExcept", []) for r in _forms(_lex(_expand_home(p, ctx)))]
++    if any(_under(f.casefold(), r) for f in _forms(path) for r in excepts):
++        return False
++    for pat in policy.get("writeAllowed", []):
++        root = _lex(_expand_home(pat, ctx))
++        real_parent = _real(os.path.dirname(root))
++        if _real(root) == real_parent or not _under(_real(root), real_parent):
++            continue
++        if _under(_lex(path), root) and _under(_real(path), _real(root)):
++            return True
++    return False
++
++
+ def _outside(path: str, ctx: Ctx) -> bool:
+     roots = [r for r in [ctx.project_dir] + list(ctx.tmp_roots) if r]
+     return not any(_under(_real(path), _real(r)) for r in roots)
+ 
+ 
+ def _protected(path: Optional[str], policy: dict, ctx: Ctx) -> Decision:
+     """ai-setup or protected-path ask for a resolved path; none otherwise."""
+     if path is None:
+         return Decision()
+     ai = policy.get("aiSetup", {})
+@@ -685,13 +702,13 @@ def decide_path(tool: str, path: str, policy: dict, ctx: Ctx) -> Decision:
+         if kind == "read":
+             return Decision()
+         return _ask("protected-path", "%s path %s is dynamic or cannot be resolved" % (tool, path))
+     if kind == "read":
+         if _is_secret(resolved, policy, ctx):
+             return Decision("deny", "secret-read", "%s holds secrets; do not read it" % resolved)
+         return Decision()
+     prot = _protected(resolved, policy, ctx)
+     if prot.decision != "none":
+         return prot
+-    if _outside(resolved, ctx):
++    if _outside(resolved, ctx) and not _write_allowed(resolved, policy, ctx):
+         return _ask("protected-path", "%s writes %s outside the project" % (tool, resolved))
+     return Decision()

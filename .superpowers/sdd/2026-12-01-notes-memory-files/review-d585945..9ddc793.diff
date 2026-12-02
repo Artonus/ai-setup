@@ -1,0 +1,705 @@
+# Review package: d585945..HEAD
+
+## Commits
+9ddc793 docs(notes): document the vault tools, sync throttle and allow list
+15f8b20 fix(guard): ask before writing the vault's .gitignore and .gitattributes
+7ba4862 fix(notes): close work/ and secret-scan gaps found in the final review
+
+## Files changed
+ README.md                       |  17 ++++++-
+ shared/agent-guard/policy.json  |   2 +-
+ shared/skills/notes/SKILL.md    |   8 ++--
+ tests/lib.sh                    |   3 ++
+ tests/test_agent_guard_paths.sh |  11 +++++
+ tests/test_notes_hook.sh        |  48 ++++++++++++++++++-
+ tests/test_notes_sync.sh        | 101 ++++++++++++++++++++++++++++++++++++++++
+ tools/bin/meeting-notes-run     |   5 ++
+ tools/bin/notes-hook            |  46 ++++++++++++++----
+ tools/bin/notes-sync            |  41 ++++++++++++++--
+ 10 files changed, 261 insertions(+), 21 deletions(-)
+
+## Diff
+diff --git a/README.md b/README.md
+index 128aac6..ac56727 100644
+--- a/README.md
++++ b/README.md
+@@ -13,21 +13,21 @@ this repo.
+ | `vendor/anthropic-skills/` | Git submodule of [anthropics/skills](https://github.com/anthropics/skills); each skill in it is linked into `~/.claude/skills` too (a same-named skill in `shared/skills/` wins) |
+ | `vendor/cloudflare-security-audit-skill/` | Git submodule of [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill); its `security-audit` skill is linked into `~/.claude/skills` (same precedence as above) |
+ | `shared/agents/`, `shared/commands/` | One file per agent / command, linked into both tools |
+ | `claude/` | `CLAUDE.md` (imports `AGENTS.md`) and `settings.json` |
+ | `vendor/mattpocock-skills/` | Git submodule of [mattpocock/skills](https://github.com/mattpocock/skills); the `engineering/` and `productivity/` skills are linked into `~/.claude/skills` (same precedence as above; those superpowers already covers are skipped, see `MATT_SKIP` in `install.sh`) |
+ | `opencode/` | `opencode.json`, plus optional OpenCode-only `skills/`, `agents/`, `commands/` (linked only into `~/.config/opencode`; a same-named shared agent or command is replaced there) |
+ | `shared/agent-guard/` | `policy.json` for the agent guard (see below), installed to `~/.config/agent-guard/policy.json` (an overlay's copy is deep-merged on top) |
+ | `opencode/plugins/` | OpenCode-only plugins; `plugins/agent-guard` is the OpenCode side of the guard, linked into `~/.config/opencode/plugins` |
+ | `tools/bin/agent-guard` | The guard itself (decision engine plus the Claude Code hook adapter `agent-guard claude`), linked into `~/bin` |
+ | `kilo/` | `kilo.json` for Kilo (an OpenCode V1 fork, V1 keys: `mcp.<name>` with `enabled`, `permission`, `plugin`), linked into `~/.config/kilo` next to `AGENTS.md` |
+-| `tools/bin/`, `tools/lib/` | Helper scripts, linked into `~/bin` (put it on `PATH`): `agent-memory-smoke` and the meeting tools (Ubuntu: PulseAudio, ffmpeg, Whisper). `meeting-rec start\|stop\|status` records a meeting into `~/recordings` (stereo: left = remote, right = your mic, plus a `meeting-*.json` sidecar). `meeting-daemon` serves a Tampermonkey userscript for Google Meet that starts and stops it. `meeting-transcribe` turns recordings into transcripts in `~/notes` (`Me:` / `Remote:` / `Remote N:` via `tools/lib/merge-tracks.py`; optional diarization and notes agent). `meeting-notes-run`, `meeting-notify`, `meeting-cleanup`, `meeting-wer` and `meeting-wer-prep` do the rest, see `docs/asr-eval.md` for choosing a model. Tests: `bash tests/run.sh`; the overlay can add its own tools |
++| `tools/bin/`, `tools/lib/` | Helper scripts, linked into `~/bin` (put it on `PATH`): `agent-memory-smoke`, the notes vault tools `notes-index`, `notes-sync` and `notes-hook` (see "Notes vault"), and the meeting tools (Ubuntu: PulseAudio, ffmpeg, Whisper). `meeting-rec start\|stop\|status` records a meeting into `~/recordings` (stereo: left = remote, right = your mic, plus a `meeting-*.json` sidecar). `meeting-daemon` serves a Tampermonkey userscript for Google Meet that starts and stops it. `meeting-transcribe` turns recordings into transcripts in `~/notes` (`Me:` / `Remote:` / `Remote N:` via `tools/lib/merge-tracks.py`; optional diarization and notes agent). `meeting-notes-run` writes the meeting note into the notes vault (`$NOTES_DIR/work/Meetings`; the vault must exist, Trilium is no longer used there), `meeting-notify`, `meeting-cleanup`, `meeting-wer` and `meeting-wer-prep` do the rest, see `docs/asr-eval.md` for choosing a model. Tests: `bash tests/run.sh`; the overlay can add its own tools |
+ | `overlay.example/` | Template for a private work overlay |
+ 
+ ## Install
+ 
+ ```bash
+ git clone --recurse-submodules <repo-url>   # or, in an existing clone:
+ git submodule update --init
+ ```
+ 
+ Requires bash and, only when you use an overlay with JSON configs, `jq`.
+@@ -143,20 +143,35 @@ Update the vendored skills with `git submodule update --remote vendor/anthropic-
+ the new pointer and re-run `./install.sh` (it links new skills and prunes removed ones).
+ 
+ ## Tests
+ 
+ ```bash
+ bash tests/run.sh
+ ```
+ 
+ Runs the installer against a throwaway `$HOME` with paths containing spaces. Needs `jq`.
+ 
++## Notes vault
++
++Agent memory and personal notes are Markdown files in one vault, `$NOTES_DIR` (default `~/Notes`),
++which is its own git repo synced to a private GitHub repo. The `notes` skill holds the rules.
++
++- `work/` must be git-ignored and is never committed or pushed; `notes-sync` refuses to run (exit 3)
++  when it is not ignored, tracked, or staged anyway.
++- `INDEX.md` is generated by `notes-index` and lists `work/` notes too, so `notes-sync` keeps it in
++  `.git/info/exclude` and refuses to run while it is tracked.
++- `notes-sync` scans the staged diff for secrets. On a hit it commits nothing and writes
++  `.git/notes-sync.secret-notice` (file:line only), which `notes-hook` shows at session start.
++  A false positive is cleared by listing its path in `.git/info/notes-sync-allow`.
++- `notes-hook` runs from the session-start, after-write and stop hooks: it pulls, rebuilds the
++  index and syncs in the background at most once a minute.
++
+ ## Notes
+ 
+ Checked against the official docs (2026-10-02; OpenCode V2 on 2026-10-16):
+ 
+ - `opencode/opencode.json` uses the OpenCode V2 shape: `mcp.servers.<name>` with `disabled`,
+   snake_case OAuth fields, an ordered `permissions` array (last match wins) and `plugins`.
+   `opencode debug config` shows how OpenCode reads the installed file.
+ - OpenCode's global config directory is `~/.config/opencode/`, with plural subdirectory
+   names (`agents/`, `commands/`, `skills/`); singular names still work for compatibility.
+ - OpenCode also loads skills from `~/.claude/skills/`, so skills are linked only there to
+diff --git a/shared/agent-guard/policy.json b/shared/agent-guard/policy.json
+index 16739e7..2f94c6a 100644
+--- a/shared/agent-guard/policy.json
++++ b/shared/agent-guard/policy.json
+@@ -82,21 +82,21 @@
+       {"verb": "gc", "argPrefixes": ["--prune"], "reason": "git gc --prune deletes unreachable objects"}
+     ]
+   },
+   "protectedPaths": ["~/.ssh", "~/.aws", "~/.claude", "~/.config", "~/.zshrc", "~/.zshenv", "~/.zprofile", "~/.bashrc", "~/.bash_profile", "~/.profile"],
+   "aiSetup": {
+     "rule": "ai-setup",
+     "reason": "change the AI setup in the ai-setup repo",
+     "paths": ["~/.claude", "~/.config/opencode"]
+   },
+   "writeAllowed": ["~/Notes"],
+-  "writeAllowedExcept": ["~/Notes/.git", "~/Notes/.obsidian"],
++  "writeAllowedExcept": ["~/Notes/.git", "~/Notes/.obsidian", "~/Notes/.gitignore", "~/Notes/.gitattributes"],
+   "secretPaths": ["~/.ssh/id_*", "~/.aws/credentials", "**/.env", "**/.env.*"],
+   "secretExcept": ["*.pub", "*.example", "*.sample", "*.template"],
+   "secretSafeTools": ["ls", "stat", "chmod", "chown", "test", "[", "[[", "cd", "pushd", "rm", "unlink", "touch", "echo", "printf", "ssh", "ssh-add", "ssh-keygen", "git add", "git check-ignore"],
+   "pathTools": {"read": "read", "write": "write", "edit": "edit", "multiedit": "edit", "notebookedit": "edit"},
+   "fileRules": {
+     "rule": "file-destructive",
+     "destructive": {
+       "rm": [],
+       "rmdir": [],
+       "shred": ["-n", "--iterations", "-s", "--size", "--random-source"],
+diff --git a/shared/skills/notes/SKILL.md b/shared/skills/notes/SKILL.md
+index e86960a..95ac7e4 100644
+--- a/shared/skills/notes/SKILL.md
++++ b/shared/skills/notes/SKILL.md
+@@ -2,21 +2,21 @@
+ name: notes
+ description: Use when recalling or storing facts, when the user asks what was decided or learned, asks to save or find a note, or mentions anything about ~/Notes. Agent memory and the user's notes both live as Markdown files in ~/Notes. Use proactively after a decision, a non-obvious fix, a gotcha, a stated preference or research worth keeping.
+ ---
+ 
+ # Notes and memory in ~/Notes
+ 
+ Agent memory and the user's notes are Markdown files in one vault, `~/Notes` (override with `$NOTES_DIR`). The vault is its own git repo, synced through GitHub. This skill is the single source of rules. It replaces the Memory and Notes sections of `AGENTS.md` and the `trilium-notes` skill.
+ 
+ ## Layout
+ 
+-- `INDEX.md`: generated list of every file with its description and tags. Git-ignored. Never edit it.
++- `INDEX.md`: generated index, capped at about 100 lines. It lists files that have a description (with their tags); files without one are only counted per folder. Git-ignored. Never edit it.
+ - `memory/`: facts for agents. Short, dated, one fact per file.
+ - `work/`: work notes and work memory. Git-ignored, exists only on the work laptop. Same shape inside: `work/memory/` and topic folders.
+ - Topic folders (existing): the user's personal notes.
+ 
+ Every file starts with frontmatter:
+ 
+ ```yaml
+ ---
+ description: One sentence saying what the file holds.
+ tags: [tag-one, tag-two]
+@@ -34,20 +34,20 @@ At session start the hook injects the index and these rules. Do not ask the user
+ 
+ ## Store
+ 
+ - One fact per file. Put agent facts in `memory/`, notes in the best-fitting topic folder.
+ - Work content goes under `work/`, never outside it.
+ - Search first. When a fact changes, edit the file in place and set `updated`. Git keeps the history.
+ - Write dated, plain sentences that name their subject ("As of 2026-12-01 the billing retry job is owned by team Beta.").
+ - Reuse existing tags from the index. The vocabulary is fixed: add a new tag only when none fits.
+ - Never store secrets, tokens or credentials.
+ - Never delete or move a note without the user's confirmation.
+-- Do not commit or push in the vault. `notes-sync` pulls, scans for secrets, commits as `sync` and pushes after each write.
++- Do not commit or push in the vault. `notes-sync` pulls, scans for secrets, commits as `sync` and pushes after a write, at most once a minute.
+ - Skip trivia, temporary debugging output and anything already stored.
+ 
+-When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited and nothing was stored.
++When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited and nothing was stored: "Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."
+ 
+ ## Tools
+ 
+ - `notes-index` rebuilds `INDEX.md` (about 100 lines).
+-- `notes-sync` pulls, scans, commits and pushes. `work/` is never committed.
++- `notes-sync` pulls, scans, commits and pushes. `work/` and `INDEX.md` are never committed. A secret hit stops the sync until it is fixed; the session-start context then shows the file and line. Tell the user; never add entries to `.git/info/notes-sync-allow` yourself.
+ - `notes-hook` runs both from the session-start, after-write and before-stop hooks.
+diff --git a/tests/lib.sh b/tests/lib.sh
+index 005ffbb..4473fbe 100644
+--- a/tests/lib.sh
++++ b/tests/lib.sh
+@@ -43,20 +43,23 @@ count_backups() { # count_backups <path>: how many <path>.bak.* entries exist
+   echo "$n"
+ }
+ 
+ # Fresh sandbox: temp dir (symlinks resolved, as install.sh uses pwd -P), a HOME
+ # and a copy of the repo, both with spaces in the path to exercise quoting.
+ new_env() {
+   T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ai-setup-test.XXXXXX")" && pwd -P)"
+   export HOME="$T/my home"
+   mkdir -p "$HOME"
+   unset XDG_CONFIG_HOME XDG_STATE_HOME AI_SETUP_OVERLAY
++  # Set by the notes tests (nh_setup, ns_git_env); run.sh runs every test in one shell.
++  unset NOTES_DIR NOTES_SYNC_BIN NOTES_INDEX_BIN GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM \
++    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+   REPO="$T/ai setup"
+   mkdir -p "$REPO"
+   cp -R "$ROOT/install.sh" "$ROOT/shared" "$ROOT/claude" "$ROOT/opencode" "$ROOT/kilo" "$ROOT/tools" "$REPO/"
+   mkdir -p "$REPO/shared/skills/demo"
+   printf '# demo skill\n' > "$REPO/shared/skills/demo/SKILL.md"
+   printf 'say hello\n' > "$REPO/shared/commands/hello.md"
+   mkdir -p "$REPO/vendor/anthropic-skills/skills/pdf" "$REPO/vendor/anthropic-skills/skills/xlsx"
+   printf '# pdf skill\n' > "$REPO/vendor/anthropic-skills/skills/pdf/SKILL.md"
+   printf '# xlsx skill\n' > "$REPO/vendor/anthropic-skills/skills/xlsx/SKILL.md"
+   mkdir -p "$REPO/vendor/cloudflare-security-audit-skill/skills/security-audit"
+diff --git a/tests/test_agent_guard_paths.sh b/tests/test_agent_guard_paths.sh
+index 4c8afdf..194a65f 100644
+--- a/tests/test_agent_guard_paths.sh
++++ b/tests/test_agent_guard_paths.sh
+@@ -223,10 +223,21 @@ test_agent_guard_paths_symlinked_vault_entries_do_not_widen() {
+   assert_eq ask "$(ag_ppath Write '~/Notes/memory/hosts' | cut -f1)" "write through the symlink leaves the vault"
+   rm "$T/home/Notes/memory"; ln -s "$T/home" "$T/home/Notes/memory"
+   assert_eq ask "$(ag_ppath Write '~/foo.txt' | cut -f1)" "memory -> HOME does not allow HOME"
+   assert_eq ask "$(ag_ppath Write '~/bin/agent-guard' | cut -f1)" "memory -> HOME does not allow ~/bin"
+   rm "$T/home/Notes/memory"; ln -s "$T/home/Notes/.git" "$T/home/Notes/memory"
+   assert_eq ask "$(ag_ppath Write '~/Notes/memory/config' | cut -f1)" "symlink into .git asks"
+   rm "$T/home/Notes/memory"; rm -rf "$T/home/Notes"; ln -s "$T/outside" "$T/home/Notes"
+   assert_eq ask "$(ag_ppath Write '~/Notes/x.md' | cut -f1)" "vault root symlinked outside its parent"
+   rm -rf "$T"
+ }
++
++test_agent_guard_paths_vault_git_control_files_ask() {
++  ag_path_setup
++  local T="$AG_T" f
++  mkdir -p "$T/home/Notes/notes"
++  for f in '~/Notes/.gitignore' '~/Notes/.gitattributes' '~/Notes/.GITIGNORE'; do
++    assert_eq ask "$(ag_ppath Write "$f" | cut -f1)" "vault git control file asks: $f"
++  done
++  assert_eq none "$(ag_ppath Write '~/Notes/notes/x.md' | cut -f1)" "ordinary note still allowed"
++  rm -rf "$T"
++}
+diff --git a/tests/test_notes_hook.sh b/tests/test_notes_hook.sh
+index 9fafc1f..2f83c70 100644
+--- a/tests/test_notes_hook.sh
++++ b/tests/test_notes_hook.sh
+@@ -46,21 +46,21 @@ test_notes_hook_session_start_survives_failing_sync() {
+   assert_eq 0 "$rc" "exit code"
+   assert_contains "$out" "stub entry" "index still printed"
+ }
+ 
+ test_notes_hook_stop_nudges_once_when_files_edited_and_nothing_stored() {
+   nh_setup
+   nh after-write --session s1 --path "$T/outside.txt"
+   local first second
+   first="$(nh before-stop --session s1)"
+   second="$(nh before-stop --session s1)"
+-  assert_eq '{"decision":"block","reason":"Store what is worth keeping in memory/, or say there is nothing."}' "$first" "first call nudges"
++  assert_eq '{"decision":"block","reason":"Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."}' "$first" "first call nudges"
+   assert_eq "" "$second" "second call is silent"
+ }
+ 
+ test_notes_hook_stop_quiet_when_something_was_stored() {
+   nh_setup
+   nh after-write --session s2 --path "$T/outside.txt"
+   nh after-write --session s2 --path "$NOTES_DIR/memory/n.md"
+   assert_eq "" "$(nh before-stop --session s2)" "no nudge"
+ }
+ 
+@@ -134,10 +134,56 @@ test_notes_hook_fail_open_on_garbage_stdin() {
+   for sub in session-start post-tool stop; do
+     rc=0; out="$(printf 'not json at all' | nh claude "$sub")" || rc=$?
+     assert_eq 0 "$rc" "$sub exit code on garbage"
+     rc=0; out="$(nh claude "$sub" < /dev/null)" || rc=$?
+     assert_eq 0 "$rc" "$sub exit code on empty stdin"
+     [ "$sub" = session-start ] || assert_eq "" "$out" "$sub silent on empty stdin"
+   done
+   rc=0; nh bogus-subcommand > /dev/null 2>&1 || rc=$?
+   assert_eq 0 "$rc" "unknown subcommand exits 0"
+ }
++
++test_notes_hook_session_start_prints_secret_notice() {
++  nh_setup
++  mkdir -p "$NOTES_DIR/.git"
++  printf 'notes-sync: possible secret at k8s.md:3\n' > "$NOTES_DIR/.git/notes-sync.secret-notice"
++  assert_contains "$(nh session-start)" "possible secret at k8s.md:3" "secret notice is printed"
++}
++
++test_notes_hook_timeout_kills_whole_group_and_frees_lock() {
++  nh_setup
++  mkdir -p "$NOTES_DIR/.git"
++  cat > "$T/hang-stub" <<STUB
++#!/usr/bin/env bash
++echo \$\$ > "$T/hang.pid"
++mkdir "$NOTES_DIR/.git/notes-sync.lock" || exit 0
++trap 'rmdir "$NOTES_DIR/.git/notes-sync.lock" 2> /dev/null' EXIT
++out="\$(sh -c 'echo \$\$ > "\$1"; exec sleep 37' _ "$T/sleep.pid")"
++STUB
++  chmod +x "$T/hang-stub"
++  python3 -c 'import sys, importlib.machinery as m; h = m.SourceFileLoader("nh", sys.argv[1]).load_module(); h.run_quiet([sys.argv[2]], 1)' \
++    "$ROOT/tools/bin/notes-hook" "$T/hang-stub"
++  local p s i
++  p="$(cat "$T/hang.pid" 2> /dev/null)"; s="$(cat "$T/sleep.pid" 2> /dev/null)"
++  for i in 1 2 3 4 5 6 7 8 9 10; do
++    kill -0 "$p" 2> /dev/null || kill -0 "$s" 2> /dev/null || [ -d "$NOTES_DIR/.git/notes-sync.lock" ] || break
++    sleep 0.3
++  done
++  [ -n "$p" ] && [ -n "$s" ] && ok || fail "stub did not record its pids"
++  if kill -0 "$p" 2> /dev/null || kill -0 "$s" 2> /dev/null; then
++    fail "a process of the sync group survived"; kill -9 "$p" "$s" 2> /dev/null
++  else ok; fi
++  assert_missing "$NOTES_DIR/.git/notes-sync.lock"
++}
++
++test_notes_hook_new_env_clears_vault_and_git_variables() {
++  local outer="$T" v leaked=""
++  export NOTES_DIR=x NOTES_SYNC_BIN=x NOTES_INDEX_BIN=x GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
++    GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t
++  new_env
++  rm -rf "$T"; T="$outer"
++  for v in NOTES_DIR NOTES_SYNC_BIN NOTES_INDEX_BIN GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM \
++    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
++    [ -n "${!v+x}" ] && leaked="$leaked $v"
++  done
++  assert_eq "" "$leaked" "new_env leaves no test variable set"
++}
+diff --git a/tests/test_notes_sync.sh b/tests/test_notes_sync.sh
+index 5e74ac0..d62291b 100644
+--- a/tests/test_notes_sync.sh
++++ b/tests/test_notes_sync.sh
+@@ -225,10 +225,111 @@ test_notes_sync_refuses_when_work_files_are_tracked() {
+ }
+ 
+ test_notes_sync_blocks_secret_on_line_starting_with_plus_plus() {
+   ns_setup
+   printf '++ token = abcdefgh12345678\n' > "$T/a/odd.md"
+   local rc=0
+   ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+   assert_eq 1 "$rc" "exit code"
+   assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+ }
++
++test_notes_sync_keeps_index_md_out_of_commits() {
++  ns_setup
++  printf -- '- work/Meetings/x.md — private meeting\n' > "$T/a/INDEX.md"
++  printf 'public\n' > "$T/a/pub.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  grep -qxF '/INDEX.md' "$T/a/.git/info/exclude" && ok || fail "/INDEX.md not in .git/info/exclude"
++  local files
++  files="$(git -C "$T/remote.git" ls-tree -r --name-only main)"
++  assert_contains "$files" "pub.md" "public note is pushed"
++  case $files in *INDEX.md*) fail "INDEX.md reached the remote" ;; *) ok ;; esac
++}
++
++test_notes_sync_refuses_when_index_md_is_tracked() {
++  ns_setup
++  printf 'v1\n' > "$T/a/INDEX.md"
++  git -C "$T/a" add -f INDEX.md
++  git -C "$T/a" commit -q -m track
++  printf -- '- work/memory/x.md — work fact\n' > "$T/a/INDEX.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 3 "$rc" "exit code"
++  assert_eq 0 "$(ns_remote_count)" "no sync commit pushed"
++}
++
++test_notes_sync_refuses_work_file_unignored_by_negation() {
++  ns_setup
++  printf 'work/*\n!work/foo.md\n' > "$T/a/.gitignore"
++  mkdir -p "$T/a/work"
++  printf 'private\n' > "$T/a/work/foo.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 3 "$rc" "exit code"
++  assert_eq "" "$(git -C "$T/a" diff --cached --name-only)" "index is unstaged"
++  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
++  case $(git -C "$T/remote.git" ls-tree -r --name-only main) in *work*) fail "work/ reached the remote" ;; *) ok ;; esac
++}
++
++test_notes_sync_refuses_case_variant_of_work() {
++  ns_setup
++  mkdir -p "$T/a/Work"
++  printf 'private\n' > "$T/a/Work/bar.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  case $(git -C "$T/remote.git" ls-tree -r --name-only main) in *[Ww]ork/*) fail "Work/ reached the remote" ;; *) ok ;; esac
++}
++
++test_notes_sync_scans_file_with_nul_byte() {
++  ns_setup
++  printf 'abc\000def\ntoken = abcdefgh12345678\n' > "$T/a/bin.md"
++  local out rc=0
++  out="$(ns --root "$T/a" 2>&1)" || rc=$?
++  assert_eq 1 "$rc" "exit code"
++  assert_contains "$out" "bin.md:2" "file and line are named"
++  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
++}
++
++test_notes_sync_scan_ignores_diff_attributes_and_noprefix() {
++  ns_setup
++  printf '* -diff\n' > "$T/a/.gitattributes"
++  git -C "$T/a" config diff.noprefix true
++  printf 'fine\ntoken = abcdefgh12345678\n' > "$T/a/creds.md"
++  local out rc=0
++  out="$(ns --root "$T/a" 2>&1)" || rc=$?
++  assert_eq 1 "$rc" "exit code"
++  assert_contains "$out" "creds.md:2" "file and line are named"
++  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
++}
++
++test_notes_sync_secret_hit_leaves_lasting_notice_without_value() {
++  ns_setup
++  printf 'fine\ntoken = abcdefgh12345678\n' > "$T/a/creds.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  local n="$T/a/.git/notes-sync.secret-notice"
++  [ -f "$n" ] && ok || fail "secret notice missing"
++  assert_contains "$(cat "$n" 2> /dev/null)" "creds.md:2" "notice names file:line"
++  assert_contains "$(cat "$n" 2> /dev/null)" "notes-sync-allow" "notice explains the allow list"
++  case $(cat "$n" 2> /dev/null) in *abcdefgh12345678*) fail "notice leaks the secret value" ;; *) ok ;; esac
++  ns --root "$T/a" --pull-only > /dev/null 2>&1
++  [ -f "$n" ] && ok || fail "pull-only run deleted the secret notice"
++}
++
++test_notes_sync_allow_list_skips_listed_paths_only() {
++  ns_setup
++  printf 'secretName: my-app-secret-value\n' > "$T/a/k8s.md"
++  printf 'token = abcdefgh12345678\n' > "$T/a/other.md"
++  printf '# false positives\nk8s.md\n' > "$T/a/.git/info/notes-sync-allow"
++  local out rc=0
++  out="$(ns --root "$T/a" 2>&1)" || rc=$?
++  assert_eq 1 "$rc" "unlisted path still blocks"
++  assert_contains "$out" "other.md:1" "unlisted hit named"
++  case $out in *k8s.md*) fail "listed path was reported" ;; *) ok ;; esac
++  rm "$T/a/other.md"
++  rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "listed path does not block"
++  assert_eq 1 "$(ns_remote_count)" "synced"
++  assert_missing "$T/a/.git/notes-sync.secret-notice"
++}
+diff --git a/tools/bin/meeting-notes-run b/tools/bin/meeting-notes-run
+index c3f01f3..4a35e12 100755
+--- a/tools/bin/meeting-notes-run
++++ b/tools/bin/meeting-notes-run
+@@ -21,20 +21,25 @@ set -u
+ 
+ # --- TO VERIFY ON UBUNTU (`claude --help`): the flags are NOT confirmed. -------------
+ # Open points: how to select the agent (`--agent meeting-notes`? or put "use the
+ # meeting-notes agent" in the prompt), whether `--add-dir` plus `--allowedTools` is
+ # enough for the file tools to work without a prompt, and `-p` output
+ # format. Change only this line, or set MEETING_NOTES_CMD (e.g. in the EnvironmentFile).
+ # Starts in the vault root. The vault and the transcript folder are added as directories;
+ # Read, Glob and Grep are allowed, Write and Edit only under work/Meetings (rule path syntax
+ # `//abs/path` = absolute, per the Claude Code permissions docs). No Bash, no bypass mode.
+ # The transcript folder gets no write rule, so a headless write there is denied.
++# Also verify: `--allowedTools` only ADDS allow rules. The user's settings use defaultMode
++# "auto" and the vault is the project dir, so other writes may still be auto-approved. Check
++# with a real run whether an explicit restrictive mode (`--permission-mode dontAsk`, or deny
++# rules for Write/Edit outside //$NOTES_DIR/work/Meetings/**) is needed, so a prompt-injected
++# transcript cannot write into memory/ or the transcript folder.
+ DEFAULT_CMD='cd "$NOTES_DIR" && claude -p "$MEETING_NOTES_PROMPT" --agent meeting-notes --add-dir "$NOTES_DIR" --add-dir "$MEETING_NOTES_TDIR" --allowedTools Read Glob Grep "Write(/$NOTES_DIR/work/Meetings/**)" "Edit(/$NOTES_DIR/work/Meetings/**)"'
+ # --------------------------------------------------------------------------------------
+ 
+ PROMPT_TEMPLATE='Process the meeting transcript at %s with the meeting-notes agent: write the meeting note as a Markdown file in %s/work/Meetings. First check whether a note there already has the frontmatter line "transcript: %s"; if so, the transcript is already processed: write no note, say so in the report and output no pair of NOTE lines. Do NOT create any Todoist tasks; list them under "Proposed Todoist tasks" in your report instead. End the report with the lines "NOTE_TITLE: <title>" and "NOTE_PATH: <absolute path of the note file>".'
+ 
+ transcript="${1:-}"
+ if [ -z "$transcript" ] || [ ! -f "$transcript" ]; then
+   echo "usage: meeting-notes-run <transcript.txt>" >&2
+   exit 2
+ fi
+diff --git a/tools/bin/notes-hook b/tools/bin/notes-hook
+index 2e9b0bd..5162419 100755
+--- a/tools/bin/notes-hook
++++ b/tools/bin/notes-hook
+@@ -8,31 +8,32 @@
+ 
+ Root: $NOTES_DIR or ~/Notes. State: ${XDG_STATE_HOME:-~/.local/state}/notes-hook/<session>.json.
+ notes-index and notes-sync are found next to this script; NOTES_INDEX_BIN / NOTES_SYNC_BIN override.
+ Standard library only.
+ """
+ from __future__ import annotations
+ 
+ import json
+ import os
+ import re
++import signal
+ import subprocess
+ import sys
+ import tempfile
+ import time
+ from pathlib import Path
+ 
+ HERE = Path(os.path.realpath(__file__)).parent
+ PULL_TIMEOUT = 10
+ INDEX_TIMEOUT = 10
+ SYNC_INTERVAL = 60
+-NUDGE = {"decision": "block", "reason": "Store what is worth keeping in memory/, or say there is nothing."}
++NUDGE = {"decision": "block", "reason": "Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."}
+ RULES = """Notes rules (vault: {root}):
+ - Before work, recall with rg over the vault (rg -i <topic> {root}) and read matching notes.
+ - Store decisions and root causes (with their fix) as short notes in memory/.
+ - Work notes go under work/; keep them out of memory/.
+ - Give each note frontmatter with description, tags and updated so INDEX.md lists it.
+ - Never store secrets, tokens or credentials."""
+ 
+ 
+ def root_dir() -> Path:
+     return Path(os.environ.get("NOTES_DIR") or str(Path.home() / "Notes"))
+@@ -69,48 +70,73 @@ def save_state(session: str, state: dict) -> None:
+             json.dump(state, fh)
+         os.replace(tmp, path)
+     except Exception:
+         try:
+             os.unlink(tmp)
+         except OSError:
+             pass
+         raise
+ 
+ 
++def _kill_group(proc: subprocess.Popen) -> None:
++    """TERM the whole process group (so notes-sync's EXIT trap frees its lock), then KILL what is left."""
++    for sig, grace in ((signal.SIGTERM, 3), (signal.SIGKILL, 1)):
++        try:
++            os.killpg(proc.pid, sig)
++        except OSError:
++            return
++        try:
++            proc.wait(timeout=grace)
++        except subprocess.TimeoutExpired:
++            continue
++        if sig == signal.SIGTERM:
++            try:
++                os.killpg(proc.pid, signal.SIGKILL)  # children that outlived the leader
++            except OSError:
++                pass
++        return
++
++
+ def run_quiet(cmd: list, timeout: int) -> None:
++    """Run cmd in its own session; on timeout kill the whole group, not just the leader."""
+     try:
+-        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+-                       stderr=subprocess.DEVNULL, timeout=timeout, check=False)
++        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
++                                stderr=subprocess.DEVNULL, start_new_session=True)
+     except Exception:
+-        pass
++        return
++    try:
++        proc.wait(timeout=timeout)
++    except BaseException:
++        _kill_group(proc)
+ 
+ 
+ def session_start_text() -> str:
+     root = root_dir()
+     if not root.is_dir():
+         return ""
+     run_quiet([tool("notes-sync", "NOTES_SYNC_BIN"), "--root", str(root), "--pull-only"], PULL_TIMEOUT)
+     run_quiet([tool("notes-index", "NOTES_INDEX_BIN"), "--root", str(root)], INDEX_TIMEOUT)
+     parts = []
+     try:
+         index = (root / "INDEX.md").read_text(encoding="utf-8").strip()
+         if index:
+             parts.append(index)
+     except Exception:
+         pass
+     parts.append(RULES.format(root=root))
+-    try:
+-        notice = (root / ".sync-notice").read_text(encoding="utf-8").strip()
+-        if notice:
+-            parts.append(notice)
+-    except Exception:
+-        pass
++    for notice_path in (root / ".sync-notice", root / ".git" / "notes-sync.secret-notice"):
++        try:
++            notice = notice_path.read_text(encoding="utf-8").strip()
++            if notice:
++                parts.append(notice)
++        except Exception:
++            pass
+     return "\n\n".join(parts)
+ 
+ 
+ def inside(root: Path, path: str) -> bool:
+     real_root = os.path.realpath(str(root))
+     real = os.path.realpath(path)
+     return real == real_root or real.startswith(real_root.rstrip(os.sep) + os.sep)
+ 
+ 
+ def after_write(session: str, path: str) -> None:
+diff --git a/tools/bin/notes-sync b/tools/bin/notes-sync
+index 88e461c..a1c2d4c 100755
+--- a/tools/bin/notes-sync
++++ b/tools/bin/notes-sync
+@@ -1,18 +1,24 @@
+ #!/usr/bin/env bash
+ # Sync the notes vault (a git repo) through its remote.
+ #
+ #   notes-sync [--root DIR] [--pull-only]
+ #
+ # Root defaults to $NOTES_DIR or ~/Notes. work/ must be git-ignored; it is never committed or pushed.
++# INDEX.md (generated, lists work/ notes) is kept out through .git/info/exclude and never committed.
+ # Exit codes: 0 done or nothing to do, 1 secret found (nothing committed), 2 conflict (aborted,
+-# <root>/.sync-notice written), 3 unsafe setup (work/ not ignored).
++# <root>/.sync-notice written), 3 unsafe setup (work/ not ignored, work/ or INDEX.md tracked or staged).
++#
++# Secret scan: on a hit nothing is committed and .git/notes-sync.secret-notice names file:line (never
++# the value); notes-hook shows it at session start. It is removed after the next clean full run.
++# False positives: list the vault-relative path, one per line, in .git/info/notes-sync-allow; the
++# whole file is then skipped by the scan. It lives inside .git so agents cannot edit it.
+ set -u
+ 
+ root="${NOTES_DIR:-$HOME/Notes}"
+ pull_only=0
+ while [ $# -gt 0 ]; do
+   case $1 in
+     --root) root="${2:?--root needs a directory}"; shift 2 ;;
+     --pull-only) pull_only=1; shift ;;
+     *) echo "notes-sync: unknown argument: $1" >&2; exit 64 ;;
+   esac
+@@ -28,25 +34,31 @@ g() { git -C "$root" -c core.quotepath=off "$@"; }
+ if ! g check-ignore -q work/x; then
+   echo "notes-sync: refusing to run, work/ is not git-ignored in $root" >&2
+   exit 3
+ fi
+ 
+ # Tracked files are not covered by gitignore: they would still be staged and pushed.
+ if [ -n "$(g ls-files -- work/ | head -n 1)" ]; then
+   echo "notes-sync: refusing to run, files under work/ are tracked in $root" >&2
+   exit 3
+ fi
++if [ -n "$(g ls-files -- INDEX.md | head -n 1)" ]; then
++  echo "notes-sync: refusing to run, INDEX.md is tracked in $root (it lists work/ notes); git rm --cached INDEX.md" >&2
++  exit 3
++fi
+ 
+-# Keep the notice file out of commits.
++# Keep the notice file and the generated index out of commits.
+ exclude="$root/.git/info/exclude"
+ mkdir -p "$root/.git/info"
+-grep -qxF '.sync-notice' "$exclude" 2> /dev/null || printf '.sync-notice\n' >> "$exclude"
++for pat in .sync-notice /INDEX.md; do
++  grep -qxF "$pat" "$exclude" 2> /dev/null || printf '%s\n' "$pat" >> "$exclude"
++done
+ 
+ # Lock: a directory, stale after 300 s.
+ lock="$root/.git/notes-sync.lock"
+ if ! mkdir "$lock" 2> /dev/null; then
+   if [ -n "$(find "$lock" -maxdepth 0 -mmin +5 2> /dev/null)" ]; then
+     rm -rf "$lock"
+     mkdir "$lock" 2> /dev/null || exit 0
+   else
+     exit 0
+   fi
+@@ -106,51 +118,72 @@ if [ -n "$(g diff --name-only --diff-filter=U | head -n 1)" ]; then
+   else
+     printf 'notes-sync: unmerged files in %s; nothing touched.\n' "$root" > "$root/.sync-notice"
+     echo "notes-sync: unmerged files, nothing touched" >&2
+   fi
+   exit 2
+ fi
+ 
+ [ "$pull_only" -eq 1 ] && exit 0
+ 
+ g add -A
++# Last line of defence for work/ and INDEX.md: a negation rule in .gitignore or a case variant
++# (Work/ on a case-insensitive filesystem) gets past the check above.
++if g diff --cached --name-only --no-renames | grep -qiE '^(work/|index\.md$)'; then
++  g reset -q
++  echo "notes-sync: refusing to commit, work/ or INDEX.md is staged in $root (check .gitignore)" >&2
++  exit 3
++fi
+ if g diff --cached --quiet; then
+   staged=0
+ else
+   staged=1
+ fi
+ 
+ # Secret scan on the staged diff; prints file:line only.
++secretnotice="$gitdir/notes-sync.secret-notice"
++allow="$gitdir/info/notes-sync-allow"
+ if [ "$staged" -eq 1 ]; then
+   found=0
++  hits=""
+   shopt -s nocasematch
+   while IFS=$'\t' read -r f n content; do
++    [ -f "$allow" ] && grep -qxF -- "$f" "$allow" && continue
+     hit=0
+     if [[ $content =~ -----BEGIN[[:space:]A-Z]*PRIVATE[[:space:]]KEY----- ]]; then hit=1
+     elif [[ $content =~ AKIA[0-9A-Z]{16} ]]; then hit=1
+     elif [[ $content =~ (ghp_|sk-)[A-Za-z0-9_-]{20,} ]]; then hit=1
+     elif [[ $content =~ (password|secret|token|api_key)[^[:space:]]*[[:space:]]*[:=][[:space:]]*[^[:space:]]{8,} ]]; then hit=1
+     fi
+     if [ "$hit" -eq 1 ]; then
+       echo "notes-sync: possible secret at $f:$n" >&2
++      hits="$hits$f:$n"$'\n'
+       found=1
+     fi
+-  done < <(g diff --cached -U0 --no-color | awk '
++  done < <(g diff --cached -U0 --no-color --text --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ | awk '
+     /^diff --git / { hdr = 1; next }
+     hdr && /^\+\+\+ / { f = substr($0, 7); sub(/\t.*$/, "", f); next }
+     /^@@ / { hdr = 0; s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
+     !hdr && /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }')
+   shopt -u nocasematch
+   if [ "$found" -eq 1 ]; then
+     g reset -q
++    {
++      printf 'notes-sync: sync is stopped, possible secrets found (%s) at:\n' "$(date +%F)"
++      printf '%s' "$hits"
++      printf 'Remove them from the vault. For a false positive, add the file path (one per line,\n'
++      printf 'relative to %s) to %s; the scan then skips that file.\n' "$root" "$allow"
++    } > "$secretnotice"
+     exit 1
+   fi
++fi
++rm -f "$secretnotice"
++if [ "$staged" -eq 1 ]; then
+   g commit -q -m sync || exit 0
+ fi
+ 
+ # Push
+ if [ -n "$remote" ]; then
+   if g rev-parse --abbrev-ref '@{u}' > /dev/null 2>&1; then
+     g push -q 2> /dev/null || echo "notes-sync: push failed, will retry next run" >&2
+   else
+     g push -q -u "$remote" HEAD 2> /dev/null || echo "notes-sync: push failed, will retry next run" >&2
+   fi

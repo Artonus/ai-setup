@@ -1,0 +1,366 @@
+# Review package: 3ba445b..HEAD
+
+## Commits
+1a3e3d0 feat(notes): add notes-hook
+
+## Files changed
+ tests/test_notes_hook.sh | 143 +++++++++++++++++++++++++++++++++
+ tools/bin/notes-hook     | 200 +++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 343 insertions(+)
+
+## Diff
+diff --git a/tests/test_notes_hook.sh b/tests/test_notes_hook.sh
+new file mode 100644
+index 0000000..9fafc1f
+--- /dev/null
++++ b/tests/test_notes_hook.sh
+@@ -0,0 +1,143 @@
++#!/usr/bin/env bash
++# Tests for tools/bin/notes-hook. Everything lives under $T; notes-sync and notes-index are stubbed.
++
++nh() { python3 "$ROOT/tools/bin/notes-hook" "$@"; }
++
++# nh_setup: vault $T/vault, state dir in $T, stubs that log their calls to $T/*.log.
++nh_setup() {
++  export HOME="$T/home" NOTES_DIR="$T/vault" XDG_STATE_HOME="$T/state"
++  mkdir -p "$HOME" "$NOTES_DIR/memory"
++  printf '#!/usr/bin/env bash\necho "$*" >> "%s/sync.log"\n' "$T" > "$T/sync-stub"
++  printf '#!/usr/bin/env bash\necho "$*" >> "%s/index.log"\nprintf "%%s\\n" "- memory/x.md — stub entry" > "%s/vault/INDEX.md"\n' "$T" "$T" > "$T/index-stub"
++  chmod +x "$T/sync-stub" "$T/index-stub"
++  export NOTES_SYNC_BIN="$T/sync-stub" NOTES_INDEX_BIN="$T/index-stub"
++}
++
++nh_lines() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
++
++test_notes_hook_session_start_prints_index_and_rules() {
++  nh_setup
++  printf 'sync trouble here\n' > "$NOTES_DIR/.sync-notice"
++  local out
++  out="$(nh session-start)"
++  assert_contains "$out" "memory/x.md — stub entry" "index is printed"
++  assert_contains "$out" "rg" "rules mention rg"
++  assert_contains "$out" "memory/" "rules mention memory/"
++  assert_contains "$out" "work/" "rules mention work/"
++  assert_contains "$out" "secret" "rules mention secrets"
++  assert_contains "$out" "sync trouble here" "sync notice is printed"
++  assert_contains "$(cat "$T/sync.log")" "--pull-only" "pull-only sync ran"
++}
++
++test_notes_hook_session_start_silent_when_root_missing() {
++  nh_setup
++  rm -rf "$NOTES_DIR"
++  local out rc=0
++  out="$(nh session-start)" || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  assert_eq "" "$out" "no output"
++}
++
++test_notes_hook_session_start_survives_failing_sync() {
++  nh_setup
++  printf '#!/usr/bin/env bash\nexit 3\n' > "$T/sync-stub"
++  local out rc=0
++  out="$(nh session-start)" || rc=$?
++  assert_eq 0 "$rc" "exit code"
++  assert_contains "$out" "stub entry" "index still printed"
++}
++
++test_notes_hook_stop_nudges_once_when_files_edited_and_nothing_stored() {
++  nh_setup
++  nh after-write --session s1 --path "$T/outside.txt"
++  local first second
++  first="$(nh before-stop --session s1)"
++  second="$(nh before-stop --session s1)"
++  assert_eq '{"decision":"block","reason":"Store what is worth keeping in memory/, or say there is nothing."}' "$first" "first call nudges"
++  assert_eq "" "$second" "second call is silent"
++}
++
++test_notes_hook_stop_quiet_when_something_was_stored() {
++  nh_setup
++  nh after-write --session s2 --path "$T/outside.txt"
++  nh after-write --session s2 --path "$NOTES_DIR/memory/n.md"
++  assert_eq "" "$(nh before-stop --session s2)" "no nudge"
++}
++
++test_notes_hook_stop_quiet_when_nothing_edited() {
++  nh_setup
++  assert_eq "" "$(nh before-stop --session s3)" "no nudge without edits"
++}
++
++test_notes_hook_stop_respects_stop_hook_active() {
++  nh_setup
++  nh after-write --session s4 --path "$T/outside.txt"
++  assert_eq "" "$(nh before-stop --session s4 --stop-hook-active)" "silent when active"
++  assert_contains "$(nh before-stop --session s4)" "block" "still nudges later when not active"
++}
++
++test_notes_hook_after_write_reindexes_only_inside_root() {
++  nh_setup
++  nh after-write --session s5 --path "$T/outside.txt"
++  assert_eq 0 "$(nh_lines "$T/index.log")" "no index for outside edit"
++  nh after-write --session s5 --path "$NOTES_DIR/memory/a.md"
++  assert_eq 1 "$(nh_lines "$T/index.log")" "index for inside edit"
++  local i
++  for i in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/sync.log" ] && break; sleep 0.3; done
++  assert_eq 1 "$(nh_lines "$T/sync.log")" "one background sync"
++  nh after-write --session s5 --path "$NOTES_DIR/memory/b.md"
++  sleep 0.5
++  assert_eq 2 "$(nh_lines "$T/index.log")" "index again"
++  assert_eq 1 "$(nh_lines "$T/sync.log")" "sync throttled within 60 s"
++}
++
++test_notes_hook_after_write_resolves_symlinked_root_and_spaces() {
++  nh_setup
++  mkdir -p "$T/real vault/memory"
++  rm -rf "$NOTES_DIR"; ln -s "$T/real vault" "$NOTES_DIR"
++  nh after-write --session s6 --path "$T/real vault/memory/a b.md"
++  nh after-write --session s6 --path "$NOTES_DIR/memory/c.md"
++  assert_eq "" "$(nh before-stop --session s6)" "both edits count as stored"
++  assert_eq 2 "$(nh_lines "$T/index.log")" "both edits reindexed"
++}
++
++test_notes_hook_claude_session_start_emits_additional_context_json() {
++  nh_setup
++  local out
++  out="$(printf '{"session_id":"abc"}' | nh claude session-start)"
++  assert_contains "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext')" "stub entry" "additionalContext has index"
++  assert_eq SessionStart "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.hookEventName')" "event name"
++}
++
++test_notes_hook_claude_post_tool_and_stop_flow() {
++  nh_setup
++  local out
++  out="$(printf '{"session_id":"c1","tool_name":"Edit","tool_input":{"file_path":"%s/x.txt"}}' "$T" | nh claude post-tool)"
++  assert_eq "" "$out" "post-tool prints nothing"
++  printf '{"session_id":"c1","tool_name":"NotebookEdit","tool_input":{"notebook_path":"%s/n.ipynb"}}' "$T" | nh claude post-tool
++  out="$(printf '{"session_id":"c1","stop_hook_active":false}' | nh claude stop)"
++  assert_eq block "$(printf '%s' "$out" | jq -r .decision)" "stop blocks"
++  out="$(printf '{"session_id":"c1","stop_hook_active":false}' | nh claude stop)"
++  assert_eq "" "$out" "only once"
++}
++
++test_notes_hook_session_id_is_sanitized_for_state_file() {
++  nh_setup
++  nh after-write --session '../../evil/id' --path "$T/outside.txt"
++  assert_missing "$T/evil"
++  assert_eq 1 "$(find "$XDG_STATE_HOME/notes-hook" -name '*.json' | wc -l | tr -d ' ')" "one state file inside the state dir"
++}
++
++test_notes_hook_fail_open_on_garbage_stdin() {
++  nh_setup
++  local sub out rc
++  for sub in session-start post-tool stop; do
++    rc=0; out="$(printf 'not json at all' | nh claude "$sub")" || rc=$?
++    assert_eq 0 "$rc" "$sub exit code on garbage"
++    rc=0; out="$(nh claude "$sub" < /dev/null)" || rc=$?
++    assert_eq 0 "$rc" "$sub exit code on empty stdin"
++    [ "$sub" = session-start ] || assert_eq "" "$out" "$sub silent on empty stdin"
++  done
++  rc=0; nh bogus-subcommand > /dev/null 2>&1 || rc=$?
++  assert_eq 0 "$rc" "unknown subcommand exits 0"
++}
+diff --git a/tools/bin/notes-hook b/tools/bin/notes-hook
+new file mode 100755
+index 0000000..2e9b0bd
+--- /dev/null
++++ b/tools/bin/notes-hook
+@@ -0,0 +1,200 @@
++#!/usr/bin/env python3
++"""Single entry point for the notes hooks of Claude Code and OpenCode. Always fail-open.
++
++    notes-hook session-start
++    notes-hook after-write --session ID --path P
++    notes-hook before-stop --session ID [--stop-hook-active]
++    notes-hook claude <session-start|post-tool|stop>     (Claude Code hook JSON on stdin)
++
++Root: $NOTES_DIR or ~/Notes. State: ${XDG_STATE_HOME:-~/.local/state}/notes-hook/<session>.json.
++notes-index and notes-sync are found next to this script; NOTES_INDEX_BIN / NOTES_SYNC_BIN override.
++Standard library only.
++"""
++from __future__ import annotations
++
++import json
++import os
++import re
++import subprocess
++import sys
++import tempfile
++import time
++from pathlib import Path
++
++HERE = Path(os.path.realpath(__file__)).parent
++PULL_TIMEOUT = 10
++INDEX_TIMEOUT = 10
++SYNC_INTERVAL = 60
++NUDGE = {"decision": "block", "reason": "Store what is worth keeping in memory/, or say there is nothing."}
++RULES = """Notes rules (vault: {root}):
++- Before work, recall with rg over the vault (rg -i <topic> {root}) and read matching notes.
++- Store decisions and root causes (with their fix) as short notes in memory/.
++- Work notes go under work/; keep them out of memory/.
++- Give each note frontmatter with description, tags and updated so INDEX.md lists it.
++- Never store secrets, tokens or credentials."""
++
++
++def root_dir() -> Path:
++    return Path(os.environ.get("NOTES_DIR") or str(Path.home() / "Notes"))
++
++
++def tool(name: str, env: str) -> str:
++    return os.environ.get(env) or str(HERE / name)
++
++
++def state_dir() -> Path:
++    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
++    return Path(base) / "notes-hook"
++
++
++def state_path(session: str) -> Path:
++    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session or "")[:100].lstrip(".") or "default"
++    return state_dir() / (safe + ".json")
++
++
++def load_state(session: str) -> dict:
++    try:
++        data = json.loads(state_path(session).read_text(encoding="utf-8"))
++        return data if isinstance(data, dict) else {}
++    except Exception:
++        return {}
++
++
++def save_state(session: str, state: dict) -> None:
++    path = state_path(session)
++    path.parent.mkdir(parents=True, exist_ok=True)
++    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")
++    try:
++        with os.fdopen(fd, "w", encoding="utf-8") as fh:
++            json.dump(state, fh)
++        os.replace(tmp, path)
++    except Exception:
++        try:
++            os.unlink(tmp)
++        except OSError:
++            pass
++        raise
++
++
++def run_quiet(cmd: list, timeout: int) -> None:
++    try:
++        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
++                       stderr=subprocess.DEVNULL, timeout=timeout, check=False)
++    except Exception:
++        pass
++
++
++def session_start_text() -> str:
++    root = root_dir()
++    if not root.is_dir():
++        return ""
++    run_quiet([tool("notes-sync", "NOTES_SYNC_BIN"), "--root", str(root), "--pull-only"], PULL_TIMEOUT)
++    run_quiet([tool("notes-index", "NOTES_INDEX_BIN"), "--root", str(root)], INDEX_TIMEOUT)
++    parts = []
++    try:
++        index = (root / "INDEX.md").read_text(encoding="utf-8").strip()
++        if index:
++            parts.append(index)
++    except Exception:
++        pass
++    parts.append(RULES.format(root=root))
++    try:
++        notice = (root / ".sync-notice").read_text(encoding="utf-8").strip()
++        if notice:
++            parts.append(notice)
++    except Exception:
++        pass
++    return "\n\n".join(parts)
++
++
++def inside(root: Path, path: str) -> bool:
++    real_root = os.path.realpath(str(root))
++    real = os.path.realpath(path)
++    return real == real_root or real.startswith(real_root.rstrip(os.sep) + os.sep)
++
++
++def after_write(session: str, path: str) -> None:
++    root = root_dir()
++    state = load_state(session)
++    if root.is_dir() and inside(root, path):
++        state["stored"] = int(state.get("stored", 0)) + 1
++        run_quiet([tool("notes-index", "NOTES_INDEX_BIN"), "--root", str(root)], INDEX_TIMEOUT)
++        now = time.time()
++        if now - float(state.get("last_sync", 0) or 0) >= SYNC_INTERVAL:
++            state["last_sync"] = now
++            try:
++                subprocess.Popen([tool("notes-sync", "NOTES_SYNC_BIN"), "--root", str(root)],
++                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
++                                 stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
++            except Exception:
++                pass
++    else:
++        state["edited"] = int(state.get("edited", 0)) + 1
++    save_state(session, state)
++
++
++def before_stop(session: str, active: bool) -> bool:
++    """True when the nudge should be printed (and records that it was)."""
++    if active:
++        return False
++    state = load_state(session)
++    if state.get("nudged") or int(state.get("edited", 0)) <= 0 or int(state.get("stored", 0)) > 0:
++        return False
++    state["nudged"] = True
++    save_state(session, state)
++    return True
++
++
++def read_hook_json() -> dict:
++    try:
++        data = json.loads(sys.stdin.read())
++        return data if isinstance(data, dict) else {}
++    except Exception:
++        return {}
++
++
++def arg_value(argv: list, name: str) -> str:
++    return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else ""
++
++
++def claude(kind: str) -> None:
++    data = read_hook_json()
++    session = str(data.get("session_id") or "")
++    if kind == "session-start":
++        text = session_start_text()
++        if text:
++            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
++    elif kind == "post-tool":
++        ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
++        path = ti.get("file_path") or ti.get("notebook_path")
++        if session and isinstance(path, str) and path:
++            after_write(session, path)
++    elif kind == "stop":
++        if session and before_stop(session, bool(data.get("stop_hook_active"))):
++            print(json.dumps(NUDGE))
++
++
++def main(argv: list) -> int:
++    cmd = argv[0] if argv else ""
++    if cmd == "session-start":
++        text = session_start_text()
++        if text:
++            print(text)
++    elif cmd == "after-write":
++        session, path = arg_value(argv, "--session"), arg_value(argv, "--path")
++        if session and path:
++            after_write(session, path)
++    elif cmd == "before-stop":
++        if before_stop(arg_value(argv, "--session"), "--stop-hook-active" in argv):
++            print(json.dumps(NUDGE, separators=(",", ":")))
++    elif cmd == "claude" and len(argv) > 1:
++        claude(argv[1])
++    return 0
++
++
++if __name__ == "__main__":
++    try:
++        main(sys.argv[1:])
++    except BaseException:
++        pass
++    sys.exit(0)

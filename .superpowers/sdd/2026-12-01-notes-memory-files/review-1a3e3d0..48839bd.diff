@@ -1,0 +1,118 @@
+# Review package: 1a3e3d0..HEAD
+
+## Commits
+48839bd feat(skills): add notes skill
+
+## Files changed
+ shared/skills/notes/SKILL.md | 53 ++++++++++++++++++++++++++++++++++++++++++++
+ tests/test_layout.sh         | 12 ++++++----
+ 2 files changed, 61 insertions(+), 4 deletions(-)
+
+## Diff
+diff --git a/shared/skills/notes/SKILL.md b/shared/skills/notes/SKILL.md
+new file mode 100644
+index 0000000..e86960a
+--- /dev/null
++++ b/shared/skills/notes/SKILL.md
+@@ -0,0 +1,53 @@
++---
++name: notes
++description: Use when recalling or storing facts, when the user asks what was decided or learned, asks to save or find a note, or mentions anything about ~/Notes. Agent memory and the user's notes both live as Markdown files in ~/Notes. Use proactively after a decision, a non-obvious fix, a gotcha, a stated preference or research worth keeping.
++---
++
++# Notes and memory in ~/Notes
++
++Agent memory and the user's notes are Markdown files in one vault, `~/Notes` (override with `$NOTES_DIR`). The vault is its own git repo, synced through GitHub. This skill is the single source of rules. It replaces the Memory and Notes sections of `AGENTS.md` and the `trilium-notes` skill.
++
++## Layout
++
++- `INDEX.md`: generated list of every file with its description and tags. Git-ignored. Never edit it.
++- `memory/`: facts for agents. Short, dated, one fact per file.
++- `work/`: work notes and work memory. Git-ignored, exists only on the work laptop. Same shape inside: `work/memory/` and topic folders.
++- Topic folders (existing): the user's personal notes.
++
++Every file starts with frontmatter:
++
++```yaml
++---
++description: One sentence saying what the file holds.
++tags: [tag-one, tag-two]
++updated: 2026-12-01
++---
++```
++
++## Recall
++
++At session start the hook injects the index and these rules. Do not ask the user for facts that are already stored.
++
++1. Read the injected index. If it is missing, read `~/Notes/INDEX.md`.
++2. Search names, descriptions and tags: `rg -i "<term>" ~/Notes --glob '*.md'`.
++3. Read only the files that match. Do not read the whole vault.
++
++## Store
++
++- One fact per file. Put agent facts in `memory/`, notes in the best-fitting topic folder.
++- Work content goes under `work/`, never outside it.
++- Search first. When a fact changes, edit the file in place and set `updated`. Git keeps the history.
++- Write dated, plain sentences that name their subject ("As of 2026-12-01 the billing retry job is owned by team Beta.").
++- Reuse existing tags from the index. The vocabulary is fixed: add a new tag only when none fits.
++- Never store secrets, tokens or credentials.
++- Never delete or move a note without the user's confirmation.
++- Do not commit or push in the vault. `notes-sync` pulls, scans for secrets, commits as `sync` and pushes after each write.
++- Skip trivia, temporary debugging output and anything already stored.
++
++When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited and nothing was stored.
++
++## Tools
++
++- `notes-index` rebuilds `INDEX.md` (about 100 lines).
++- `notes-sync` pulls, scans, commits and pushes. `work/` is never committed.
++- `notes-hook` runs both from the session-start, after-write and before-stop hooks.
+diff --git a/tests/test_layout.sh b/tests/test_layout.sh
+index c3b219b..1c33088 100644
+--- a/tests/test_layout.sh
++++ b/tests/test_layout.sh
+@@ -235,24 +235,20 @@ test_layout_memory_search_is_gone() {
+ test_layout_no_literal_memory_host_in_configs() {
+   if ! grep -l 'artonus.net' "$ROOT/claude/mcp.json" "$ROOT/opencode/opencode.json" "$ROOT/kilo/kilo.json" >/dev/null 2>&1; then ok; else fail "a config contains the literal homelab hostname"; fi
+ }
+ 
+ test_layout_agents_md_memory_section_uses_agent_memory() {
+   local f="$ROOT/shared/AGENTS.md"
+   if grep -q 'agent-memory' "$f" && grep -q 'search_memory_facts' "$f" && grep -q 'add_memory' "$f"; then ok; else fail "AGENTS.md memory section does not describe agent-memory"; fi
+   if ! grep -qE 'memory_search|#core|memory-search' "$f"; then ok; else fail "AGENTS.md still mentions the old Trilium memory tools"; fi
+ }
+ 
+-test_layout_agent_memory_smoke_script_is_executable() {
+-  if [ -x "$ROOT/tools/bin/agent-memory-smoke" ]; then ok; else fail "tools/bin/agent-memory-smoke missing or not executable"; fi
+-}
+-
+ test_layout_meeting_notes_agent_has_shared_frontmatter() {
+   local f="$ROOT/shared/agents/meeting-notes.md" keys
+   if [ -f "$f" ]; then ok; else fail "missing shared/agents/meeting-notes.md"; return; fi
+   assert_eq "---" "$(sed -n 1p "$f")" "frontmatter opens on line 1"
+   keys="$(awk 'NR==1{next} /^---$/{exit} {print}' "$f" | sed 's/:.*//' | sort -u | tr '\n' ' ')"
+   assert_eq "description name " "$keys" "frontmatter has only name and description (both tools accept them)"
+   assert_contains "$(cat "$f")" "name: meeting-notes" "agent name matches the filename"
+ }
+ 
+ test_layout_meeting_notes_agent_describes_sidecar_labels_and_report() {
+@@ -266,10 +262,18 @@ test_layout_meeting_notes_agent_describes_sidecar_labels_and_report() {
+   assert_contains "$c" "NOTE_ID:" "report ends with a NOTE_ID line"
+   assert_contains "$c" "Proposed Todoist tasks" "report keeps the Proposed Todoist tasks section"
+ }
+ 
+ test_layout_meeting_tools_are_executable() {
+   local f
+   for f in tools/bin/meeting-rec tools/bin/meeting-transcribe tools/lib/merge-tracks.py; do
+     if [ -x "$ROOT/$f" ]; then ok; else fail "$f is not executable"; fi
+   done
+ }
++
++test_layout_notes_skill_exists_with_frontmatter() {
++  local f="$ROOT/shared/skills/notes/SKILL.md"
++  if [ -f "$f" ]; then ok; else fail "missing shared/skills/notes/SKILL.md"; return; fi
++  if [ "$(head -1 "$f")" = "---" ]; then ok; else fail "notes skill does not start with frontmatter"; fi
++  if grep -q '^name: notes$' "$f"; then ok; else fail "notes skill lacks name: notes"; fi
++  if grep -q '^description: ' "$f"; then ok; else fail "notes skill lacks a description line"; fi
++}

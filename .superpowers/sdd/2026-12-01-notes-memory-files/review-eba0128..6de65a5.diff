@@ -1,0 +1,100 @@
+# Review package: eba0128..HEAD
+
+## Commits
+6de65a5 test(notes): tighten notes-index tests
+
+## Files changed
+ tests/test_notes_index.sh | 21 ++++++++++++++++++---
+ tools/bin/notes-index     |  2 +-
+ 2 files changed, 19 insertions(+), 4 deletions(-)
+
+## Diff
+diff --git a/tests/test_notes_index.sh b/tests/test_notes_index.sh
+index 737708b..4c9d8f6 100644
+--- a/tests/test_notes_index.sh
++++ b/tests/test_notes_index.sh
+@@ -34,39 +34,54 @@ test_notes_index_respects_max_lines() {
+   for i in $(seq 1 150); do ni_note "$v/Ideas/n$i.md" "Note $i"; done
+   ni --root "$v" --max-lines 100 > /dev/null
+   n="$(wc -l < "$v/INDEX.md" | tr -d ' ')"
+   last="$(tail -1 "$v/INDEX.md")"
+   [ "$n" -le 100 ] && ok || fail "index has $n lines, expected at most 100"
+   assert_contains "$last" "more notes" "last line reports the cut"
+ }
+ 
+ test_notes_index_survives_malformed_input() {
+   local v="$T/vault" rc=0
+-  mkdir -p "$v/Zettlekasten" "$v/Programming Languages"
++  mkdir -p "$v/Zettlekasten"
++  ni_note "$v/Programming Languages/c sharp.md" "Spaced path"
+   : > "$v/empty.md"
+   printf -- '---\ndescription: never closed\n' > "$v/broken.md"
+   ni_note "$v/Zettlekasten/Żółć notatka.md" "Polish name"
+   ni --root "$v" > /dev/null 2>&1 || rc=$?
+   assert_eq "0" "$rc" "exit code"
+-  assert_contains "$(cat "$v/INDEX.md")" "Żółć notatka.md" "unicode path listed"
++  assert_contains "$(cat "$v/INDEX.md")" "- Zettlekasten/Żółć notatka.md — Polish name" "unicode path listed"
++  assert_contains "$(cat "$v/INDEX.md")" "- Programming Languages/c sharp.md — Spaced path" "path with spaces listed"
++  assert_contains "$(cat "$v/INDEX.md")" "- (root)/ — 2 notes without description (search with rg)" "empty and broken notes are summed"
+ }
+ 
+ test_notes_index_work_only_when_present() {
+   local v="$T/vault"
+   ni_note "$v/Ideas/a.md" "A"
+   ni --root "$v" > /dev/null
+   case "$(cat "$v/INDEX.md")" in *"work/"*) fail "no work/ lines expected" ;; *) ok ;; esac
+   ni_note "$v/work/memory/x.md" "Work mem"
+   ni --root "$v" > /dev/null
+   assert_contains "$(cat "$v/INDEX.md")" "- work/memory/x.md — Work mem" "work memory listed"
+ }
+ 
+ test_notes_index_skips_itself_and_dot_directories() {
+   local v="$T/vault" out
+   ni_note "$v/Ideas/a.md" "A"
+   ni_note "$v/.obsidian/hidden.md" "Hidden"
+   ni_note "$v/Templates/t.md" "Tpl"
+   ni --root "$v" > /dev/null
+   ni --root "$v" > /dev/null
+   out="$(cat "$v/INDEX.md")"
+-  case "$out" in *Hidden*|*Tpl*|*INDEX.md*) fail "skipped entries leaked: $out" ;; *) ok ;; esac
++  assert_eq "1" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "exactly one line: no INDEX.md summary, hidden or Templates notes"
++  assert_contains "$out" "- Ideas/a.md — A" "real note listed"
++}
++
++test_notes_index_summarises_undescribed_notes_singular_and_plural() {
++  local v="$T/vault" out
++  mkdir -p "$v/One" "$v/Two"
++  printf 'plain\n' > "$v/One/a.md"
++  printf 'plain\n' > "$v/Two/a.md"; printf 'plain\n' > "$v/Two/b.md"
++  ni --root "$v" > /dev/null
++  out="$(cat "$v/INDEX.md")"
++  assert_contains "$out" "- One/ — 1 note without description (search with rg)" "singular"
++  assert_contains "$out" "- Two/ — 2 notes without description (search with rg)" "plural"
+ }
+diff --git a/tools/bin/notes-index b/tools/bin/notes-index
+index 2fa5a01..18dd8f7 100755
+--- a/tools/bin/notes-index
++++ b/tools/bin/notes-index
+@@ -107,21 +107,21 @@ def build_index(root: Path, max_lines: int = 100) -> str:
+         else:
+             top = rel.split("/", 1)[0] + "/" if "/" in rel else "(root)/"
+             undescribed[top] = undescribed.get(top, 0) + 1
+     # Group asc; for the rest `updated` desc then path asc. Two stable sorts.
+     described.sort(key=lambda e: e[2])
+     described.sort(key=lambda e: e[1], reverse=True)
+     described.sort(key=lambda e: e[0])
+     entries = [(e[3], 1) for e in described]
+     for folder in sorted(undescribed):
+         n = undescribed[folder]
+-        entries.append(("- %s — %d notes without description (search with rg)" % (folder, n), n))
++        entries.append(("- %s — %d %s without description (search with rg)" % (folder, n, "note" if n == 1 else "notes"), n))
+     max_lines = max(max_lines, 1)
+     if len(entries) > max_lines:
+         keep = max(max_lines - 1, 0)
+         dropped = sum(n for _, n in entries[keep:])
+         entries = entries[:keep] + [("- … %d more notes (use rg)" % dropped, 0)]
+     return "".join(line + "\n" for line, _ in entries)
+ 
+ 
+ def main(argv=None) -> int:
+     parser = argparse.ArgumentParser(description="Generate INDEX.md for the notes vault.")

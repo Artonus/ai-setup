@@ -1,0 +1,232 @@
+# Review package: c1c8dd0..HEAD
+
+## Commits
+3ba445b fix(notes): harden notes-sync against data loss and leaks
+
+## Files changed
+ tests/test_notes_sync.sh | 69 ++++++++++++++++++++++++++++++++++++++++++++++++
+ tools/bin/notes-sync     | 58 +++++++++++++++++++++++++++++++++-------
+ 2 files changed, 117 insertions(+), 10 deletions(-)
+
+## Diff
+diff --git a/tests/test_notes_sync.sh b/tests/test_notes_sync.sh
+index 383337c..5e74ac0 100644
+--- a/tests/test_notes_sync.sh
++++ b/tests/test_notes_sync.sh
+@@ -156,10 +156,79 @@ test_notes_sync_stale_lock_is_ignored_fresh_lock_skips() {
+   ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+   assert_eq 0 "$rc" "fresh lock: exit code"
+   assert_eq 0 "$(ns_remote_count)" "fresh lock: no work done"
+   touch -t 202001010000 "$T/a/.git/notes-sync.lock"
+   rc=0
+   ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+   assert_eq 0 "$rc" "stale lock: exit code"
+   assert_eq 1 "$(ns_remote_count)" "stale lock: work done"
+   [ -d "$T/a/.git/notes-sync.lock" ] && fail "lock left behind" || ok
+ }
++
++# ns_diverge: a pushes a change to shared.md; b has a conflicting local commit (not yet synced).
++ns_diverge() {
++  ns_setup
++  printf 'line one\nremote change\n' > "$T/a/shared.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  printf 'line one\nlocal change\n' > "$T/b/shared.md"
++  git -C "$T/b" add -A
++  git -C "$T/b" commit -q -m local
++}
++
++test_notes_sync_leaves_unfinished_manual_merge_alone() {
++  ns_diverge
++  git -C "$T/b" pull -q --no-rebase > /dev/null 2>&1
++  printf 'line one\nmy resolution\n' > "$T/b/shared.md"
++  local rc=0
++  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
++  assert_eq 2 "$rc" "exit code"
++  [ -f "$T/b/.git/MERGE_HEAD" ] && ok || fail "MERGE_HEAD was removed"
++  assert_contains "$(cat "$T/b/shared.md")" "my resolution" "resolution intact"
++  [ -f "$T/b/.sync-notice" ] && ok || fail ".sync-notice missing"
++  assert_eq 1 "$(ns_remote_count)" "nothing pushed beyond a's sync"
++}
++
++test_notes_sync_leaves_manual_rebase_alone() {
++  ns_diverge
++  git -C "$T/b" pull -q --rebase > /dev/null 2>&1
++  local before rc=0
++  before="$(git -C "$T/b" rev-parse HEAD)"
++  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
++  assert_eq 2 "$rc" "exit code"
++  { [ -d "$T/b/.git/rebase-merge" ] || [ -d "$T/b/.git/rebase-apply" ]; } && ok || fail "manual rebase was aborted"
++  assert_eq "$before" "$(git -C "$T/b" rev-parse HEAD)" "no commit made during the rebase"
++}
++
++test_notes_sync_second_run_keeps_stash_and_notice() {
++  ns_setup
++  printf 'line one\nremote change\n' > "$T/a/shared.md"
++  ns --root "$T/a" > /dev/null 2>&1
++  printf 'line one\nlocal change\n' > "$T/b/shared.md"
++  ns --root "$T/b" > /dev/null 2>&1
++  local rc=0
++  ns --root "$T/b" > /dev/null 2>&1 || rc=$?
++  assert_eq 2 "$rc" "second run exit code"
++  [ -f "$T/b/.sync-notice" ] && ok || fail "notice was deleted while the stash exists"
++  assert_contains "$(git -C "$T/b" stash show -p 2> /dev/null)" "local change" "edit still in the stash"
++}
++
++test_notes_sync_refuses_when_work_files_are_tracked() {
++  ns_setup
++  mkdir -p "$T/a/work"
++  printf 'v1\n' > "$T/a/work/w.md"
++  git -C "$T/a" add -f work/w.md
++  git -C "$T/a" commit -q -m track
++  printf 'v2 secret-ish\n' > "$T/a/work/w.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 3 "$rc" "exit code"
++  assert_eq 0 "$(ns_remote_count)" "no sync commit pushed"
++}
++
++test_notes_sync_blocks_secret_on_line_starting_with_plus_plus() {
++  ns_setup
++  printf '++ token = abcdefgh12345678\n' > "$T/a/odd.md"
++  local rc=0
++  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
++  assert_eq 1 "$rc" "exit code"
++  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
++}
+diff --git a/tools/bin/notes-sync b/tools/bin/notes-sync
+index fd30ae6..88e461c 100755
+--- a/tools/bin/notes-sync
++++ b/tools/bin/notes-sync
+@@ -23,60 +23,97 @@ export GIT_TERMINAL_PROMPT=0
+ 
+ g() { git -C "$root" -c core.quotepath=off "$@"; }
+ 
+ [ -d "$root/.git" ] || { echo "notes-sync: $root is not a git repository" >&2; exit 0; }
+ 
+ if ! g check-ignore -q work/x; then
+   echo "notes-sync: refusing to run, work/ is not git-ignored in $root" >&2
+   exit 3
+ fi
+ 
++# Tracked files are not covered by gitignore: they would still be staged and pushed.
++if [ -n "$(g ls-files -- work/ | head -n 1)" ]; then
++  echo "notes-sync: refusing to run, files under work/ are tracked in $root" >&2
++  exit 3
++fi
++
+ # Keep the notice file out of commits.
+ exclude="$root/.git/info/exclude"
+ mkdir -p "$root/.git/info"
+ grep -qxF '.sync-notice' "$exclude" 2> /dev/null || printf '.sync-notice\n' >> "$exclude"
+ 
+ # Lock: a directory, stale after 300 s.
+ lock="$root/.git/notes-sync.lock"
+ if ! mkdir "$lock" 2> /dev/null; then
+   if [ -n "$(find "$lock" -maxdepth 0 -mmin +5 2> /dev/null)" ]; then
+     rm -rf "$lock"
+     mkdir "$lock" 2> /dev/null || exit 0
+   else
+     exit 0
+   fi
+ fi
+ trap 'rmdir "$lock" 2> /dev/null' EXIT
+ 
+ remote="$(g remote | head -n 1)"
++
++gitdir="$(g rev-parse --git-dir)"
++case $gitdir in /*) ;; *) gitdir="$root/$gitdir" ;; esac
++stashmark="$gitdir/notes-sync.stash"
++
++# A stash left by an earlier conflict still holds the user's edit: keep the notice, do nothing.
++if [ -f "$stashmark" ]; then
++  if g stash list --format=%H | grep -qxF "$(cat "$stashmark")"; then
++    echo "notes-sync: an earlier conflict left your edit in git stash; resolve it first (see .sync-notice)" >&2
++    exit 2
++  fi
++  rm -f "$stashmark"
++fi
++
++# Never touch an operation the user has in progress.
++busy=""
++for m in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
++  [ -e "$gitdir/$m" ] && busy="$m"
++done
++[ -n "$(g diff --name-only --diff-filter=U | head -n 1)" ] && busy="unmerged files"
++g symbolic-ref -q HEAD > /dev/null 2>&1 || busy="detached HEAD"
++if [ -n "$busy" ]; then
++  printf 'notes-sync: skipped, a git operation is in progress in %s (%s). Finish it by hand.\n' "$root" "$busy" > "$root/.sync-notice"
++  echo "notes-sync: git operation in progress ($busy), nothing touched" >&2
++  exit 2
++fi
+ rm -f "$root/.sync-notice"
++stash_before="$(g stash list | wc -l | tr -d ' ')"
+ 
+ # Pull
+ if [ -n "$remote" ] && g rev-parse --abbrev-ref '@{u}' > /dev/null 2>&1; then
+   if ! pull_out="$(g pull --rebase --autostash -q 2>&1)"; then
+-    gitdir="$(g rev-parse --git-dir)"
+-    case $gitdir in /*) ;; *) gitdir="$root/$gitdir" ;; esac
+     if [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ]; then
+       g rebase --abort > /dev/null 2>&1
+       printf 'notes-sync: rebase conflict on %s; aborted, local files untouched. Resolve by hand.\n' "$(date +%F)" > "$root/.sync-notice"
+       echo "notes-sync: conflict, rebase aborted" >&2
+       exit 2
+     fi
+     echo "notes-sync: pull failed (offline?): $(printf '%s' "$pull_out" | head -n 1)" >&2
+   fi
+ fi
+ 
+-if [ -n "$(g diff --name-only --diff-filter=U)" ]; then
+-  # Autostash could not be re-applied: the edit stays in the stash, the tree goes back to HEAD.
+-  g reset -q --hard HEAD
+-  printf 'notes-sync: local edits conflict with remote changes; they are kept in `git stash` in %s.\n' "$root" > "$root/.sync-notice"
+-  echo "notes-sync: conflict, local edits kept in git stash" >&2
++if [ -n "$(g diff --name-only --diff-filter=U | head -n 1)" ]; then
++  # Autostash could not be re-applied. Reset only when this run's pull created that stash.
++  if [ "$(g stash list | wc -l | tr -d ' ')" -gt "$stash_before" ]; then
++    g rev-parse 'stash@{0}' > "$stashmark"
++    g reset -q --hard HEAD
++    printf 'notes-sync: local edits conflict with remote changes; they are kept in `git stash` in %s.\n' "$root" > "$root/.sync-notice"
++    echo "notes-sync: conflict, local edits kept in git stash" >&2
++  else
++    printf 'notes-sync: unmerged files in %s; nothing touched.\n' "$root" > "$root/.sync-notice"
++    echo "notes-sync: unmerged files, nothing touched" >&2
++  fi
+   exit 2
+ fi
+ 
+ [ "$pull_only" -eq 1 ] && exit 0
+ 
+ g add -A
+ if g diff --cached --quiet; then
+   staged=0
+ else
+   staged=1
+@@ -91,23 +128,24 @@ if [ "$staged" -eq 1 ]; then
+     if [[ $content =~ -----BEGIN[[:space:]A-Z]*PRIVATE[[:space:]]KEY----- ]]; then hit=1
+     elif [[ $content =~ AKIA[0-9A-Z]{16} ]]; then hit=1
+     elif [[ $content =~ (ghp_|sk-)[A-Za-z0-9_-]{20,} ]]; then hit=1
+     elif [[ $content =~ (password|secret|token|api_key)[^[:space:]]*[[:space:]]*[:=][[:space:]]*[^[:space:]]{8,} ]]; then hit=1
+     fi
+     if [ "$hit" -eq 1 ]; then
+       echo "notes-sync: possible secret at $f:$n" >&2
+       found=1
+     fi
+   done < <(g diff --cached -U0 --no-color | awk '
+-    /^\+\+\+ / { f = substr($0, 7); sub(/\t.*$/, "", f); next }
+-    /^@@ / { s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
+-    /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }')
++    /^diff --git / { hdr = 1; next }
++    hdr && /^\+\+\+ / { f = substr($0, 7); sub(/\t.*$/, "", f); next }
++    /^@@ / { hdr = 0; s = $3; sub(/^\+/, "", s); sub(/,.*/, "", s); n = s + 0; next }
++    !hdr && /^\+/ { printf "%s\t%d\t%s\n", f, n, substr($0, 2); n++ }')
+   shopt -u nocasematch
+   if [ "$found" -eq 1 ]; then
+     g reset -q
+     exit 1
+   fi
+   g commit -q -m sync || exit 0
+ fi
+ 
+ # Push
+ if [ -n "$remote" ]; then
