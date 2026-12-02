@@ -81,3 +81,27 @@ Ruling: items 7, 10, 12 and the other Minors stay deferred (later tasks / live c
 Final fix wave: 7ba4862, 15f8b20, 9ddc793 (DONE_WITH_CONCERNS): allow-list is per whole file; check after staging is case-insensitive (fails closed on Linux for Work/ or index.md); exclude entry is /INDEX.md; nested .gitignore/.gitattributes not guard-listable; process-group kill relies on SIGTERM then SIGKILL after 3 s
 Final fix wave re-review: findings 1,4,5,6,8,9,11,13 + SKILL wording addressed; 2 (quoted-path bypass of post-staging check: use diff -z) and 3 (BWK awk cuts a record at NUL: strip NULs before awk) remain open
 Ruling: no second fix wave (skill rule): the two residual safety fixes are left open and surfaced to the user with the exact fix — the branch is not merged and nothing is installed, so nothing leaks meanwhile — cost if wrong: until fixed, a secret after a NUL on one line, or a work file with a quote in its name under a negation rule, could slip into a sync
+
+## Session 2 (work laptop, Linux, opencode v2.4.3 at /home/linuxbrew/.linuxbrew/bin/opencode)
+Scope ruling: this session does the 2 open safety fixes in notes-sync, then Task 0 (done below) and Task 6. Tasks 7-9 (touch ~/Notes, user gates), 10-13 stay with the user.
+Task 0: DONE (sources: opencode.ai/docs/build/plugins/server + strings from the v2.4.3 binary). Findings:
+- Plugin shape: `export default { id, setup(ctx) }` (as agent-guard). Hooks: `ctx.tool.hook("execute.after", cb)`, `ctx.session.hook("prompt", cb)`, `ctx.session.hook("context", cb)`.
+- execute.after event: `{tool, input, status: "completed"|"error", sessionID, agent, messageID, id, result|error}`; edit-type tools are named `edit`, `write`, `patch` (path field of `input` unverified: accept filePath|path|file_path; patch may carry several paths).
+- Idle: event `session.idle` `{sessionID}` (also `session.status` `{sessionID, status:{type:idle|busy|retry}}`) via `ctx.event.subscribe({types:["session.idle"], signal})` (async iterable; abort on cleanup).
+- No dedicated session-start event found. Use first `prompt` hook per sessionID (runs once at admission) to run `notes-hook session-start` and inject with `ctx.session.instructions.entry.put({sessionID, key, value})` (marked experimental in the docs).
+- Follow-up message: `ctx.session.synthetic({sessionID, text})` or `ctx.session.prompt({sessionID, text})`. Nudge sent once per session (notes-hook state already enforces).
+- Caveat: `opencode --help` hung in this environment (do not run it without a timeout); real-session check (Task 6 step 4) stays a user live check.
+Fix2 (final-review findings 2 and 3, quoted-path bypass and NUL cut): 10e27cf, DONE_WITH_CONCERNS: NUL test cannot show RED on gawk/mawk here (shimmed mawk; BWK awk absent); name with embedded newline remains a blind spot. notes_sync 92/92. Full suite 1360 pass / 32 fail, baseline at 180d660 is 1349 / 32 -> the 32 agent-guard failures are pre-existing on this Linux laptop, not caused by this branch (to investigate separately).
+Note: claude/settings.json is modified in the working tree by Claude Code itself (key order, verbose true->false); not ours, do not commit.
+Task 6: implemented b52a457 (base 10e27cf), DONE, 12 tests; full suite 1361/32 (32 = baseline)
+Task 6: review: spec OK, 3 Important (session-start 2 s timeout drops the index and is never retried; vacuous tests from shared module state; after-write SIGTERM at 2 s can skip state save) -> fix loop
+Task 6: Ruling: Important 3 is documented in the header, not fixed — the 2 s per-call limit is a binding constraint — cost if wrong: on a very large vault one after-write may not refresh INDEX.md until the next call
+Task 6: Ruling: also fix Minor 1 (setup try/catch) and Minor 3 (header assumptions) in round 1 — same file, cheap
+Task 6: minor (deferred): hook registrations not disposed on reload; pathOf single path / relative path vs cwd; no resubscribe if the iterator ends; before-stop spawned on every idle; FIFO eviction re-injects; notes-hook never prunes per-session state files in ~/.local/state/notes-hook
+Task 6: fix round 1/5 dispatched (b52a457)
+Task 6: fix round 1/5 (3 Important + 2 Minor addressed, 0 open; commits b52a457..df6a962); re-review clean
+Task 6: complete (commits 10e27cf..df6a962, review clean)
+Task 6: minor (deferred): a 2nd prompt during entry.put can start session-start again (call remember(started) before put); attempts comment wording; orphaned sleep 30 from a test stub; the hang test does not prove the child is killed
+Task 6: open for the user (live check): real OpenCode session must show the index in context, an edit under ~/Notes updates INDEX.md, one nudge at the end. Unverified: path field in execute.after input, instructions.entry.put, session.synthetic, whether the prompt hook is awaited (a hung hook could delay the first prompt up to 20 s).
+Remaining plan: Tasks 7-9 (~/Notes, user gates), 10 (install.sh cutover), 11-13.
+Follow-up fixes: 824e90b (plugin: mark session started before entry.put, put-race test, hang test proves kill) and 5dd6332 (tests/lib.sh exports TMPDIR under ~/.cache when it is unset or under /tmp: agent-guard allows /tmp as a temp root, so the 32 "failures" were Linux sandboxes under /tmp, not a guard bug). Controller verified: tests/run.sh 1393 passed, 0 failed. Branch HEAD 5dd6332, not pushed.
