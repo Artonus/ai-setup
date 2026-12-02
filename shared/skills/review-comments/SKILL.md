@@ -46,16 +46,18 @@ finding in the proposed comments.
 
 | Outcome | GitHub / Bitbucket | Use when |
 |---|---|---|
-| Neutral | Comment / comments only, status unchanged | There are some errors or suggestions worth fixing, but nothing too serious; the comments are the point and the author can reasonably merge after addressing them. |
-| Approve | Approve / Approve | Everything is good and the only comments are `[Nitpick]` or `[OPTIONAL]`. |
+| Neutral | Comment / comments only, status unchanged | There is at least one untagged confirmed defect worth fixing, but nothing too serious; the comments are the point and the author can reasonably merge after addressing them. |
+| Approve | Approve / Approve | Everything is good and the only comments are tagged `[Suggestion]`, `[Nitpick]` or `[OPTIONAL]`. |
 | Request changes | Request changes / Needs work | Any hard bug, spec drift (the code does not match the issue or design), or an optimisation problem that matters. |
 
 - One blocking finding is enough for Request changes, however many nitpicks
   surround it.
 - Untagged confirmed defects count by their real impact: a cosmetic copy error
   is Neutral, a failure path in normal use is Request changes.
-- `[Suggestion]` items alone are Neutral, not Approve, unless Bartosz marks them
-  optional.
+- Tagged comments (`[Suggestion]`, `[Nitpick]`, `[OPTIONAL]`) alone are Approve,
+  however many there are. They are discretionary, so they never lower the
+  outcome. An untagged confirmed defect alongside them sets the outcome by its
+  real impact.
 - When a finding sits between two outcomes, propose the more severe one only if
   merging as-is would leave the PR wrong or unsafe; otherwise propose the lighter
   one and name the borderline finding in the reason.
