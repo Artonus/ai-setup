@@ -291,6 +291,48 @@ test_notes_sync_scans_file_with_nul_byte() {
   assert_eq 0 "$(ns_remote_count)" "nothing pushed"
 }
 
+test_notes_sync_refuses_work_file_with_quote_in_name() {
+  ns_setup
+  printf 'work/*\n!work/we"ird.md\n' > "$T/a/.gitignore"
+  mkdir -p "$T/a/work"
+  printf 'private\n' > "$T/a/work/we\"ird.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 3 "$rc" "exit code"
+  assert_eq "" "$(git -C "$T/a" diff --cached --name-only)" "index is unstaged"
+  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+  case $(git -C "$T/remote.git" ls-tree -r --name-only main) in *work*) fail "work/ reached the remote" ;; *) ok ;; esac
+}
+
+test_notes_sync_refuses_work_file_with_polish_letter_and_quote() {
+  ns_setup
+  printf 'work/*\n!work/*.md\n' > "$T/a/.gitignore"
+  mkdir -p "$T/a/work"
+  printf 'private\n' > "$T/a/work/zażółć\"x.md"
+  local rc=0
+  ns --root "$T/a" > /dev/null 2>&1 || rc=$?
+  assert_eq 3 "$rc" "exit code"
+  assert_eq "" "$(git -C "$T/a" diff --cached --name-only)" "index is unstaged"
+  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+  case $(git -C "$T/remote.git" ls-tree -r --name-only main) in *work*) fail "work/ reached the remote" ;; *) ok ;; esac
+}
+
+test_notes_sync_scans_secret_after_nul_on_same_line() {
+  ns_setup
+  # mawk and BWK awk end a record at NUL; force mawk when installed so the test bites on GNU systems.
+  if command -v mawk > /dev/null 2>&1; then
+    mkdir -p "$T/shim"
+    ln -sf "$(command -v mawk)" "$T/shim/awk"
+    export PATH="$T/shim:$PATH"
+  fi
+  printf 'harmless\000password: hunter2hunter2\n' > "$T/a/bin.md"
+  local out rc=0
+  out="$(ns --root "$T/a" 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "exit code"
+  assert_contains "$out" "bin.md:1" "file and line are named"
+  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+}
+
 test_notes_sync_scan_ignores_diff_attributes_and_noprefix() {
   ns_setup
   printf '* -diff\n' > "$T/a/.gitattributes"
