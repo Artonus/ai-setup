@@ -30,7 +30,7 @@ const MAX_SESSIONS = 500;
 
 const started = new Set(); // sessions that already got session-start
 const nudged = new Set(); // sessions that already got a follow-up message
-const attempts = new Map(); // sessionID -> session-start attempts that produced no output
+const attempts = new Map(); // sessionID -> session-start attempts made (an attempt that injects text marks the session started)
 const inflight = new Set(); // sessions with a session-start running
 
 function remember(set, id) {
@@ -133,8 +133,12 @@ async function install(ctx) {
           inflight.delete(id);
         }
         if (!value) return; // empty, failed or timed out: may retry on the next prompt, capped
-        await entry.put({ sessionID: id, key: "notes-index", value });
-        remember(started, id);
+        remember(started, id); // before put: a prompt arriving while put is awaited must not start again
+        try {
+          await entry.put({ sessionID: id, key: "notes-index", value });
+        } catch {
+          started.delete(id); // put failed: allow a retry (still capped by attempts)
+        }
       } catch {}
     });
   }

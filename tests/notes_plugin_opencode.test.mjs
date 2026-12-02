@@ -13,6 +13,8 @@ writeFileSync(
   stub,
   `#!/bin/sh
 echo "$*" >> "$STUB_ARGS"
+[ -n "$STUB_EXEC_SLEEP" ] && exec sleep "$STUB_EXEC_SLEEP"
+if [ -n "$STUB_HANG" ]; then sleep "$STUB_HANG" & echo $! > "$STUB_PIDS"; echo $$ >> "$STUB_PIDS"; wait; fi
 [ -n "$STUB_SLEEP" ] && sleep "$STUB_SLEEP"
 case "$1" in
   session-start) [ -n "$STUB_START" ] && printf '%s' "$STUB_START" ;;
@@ -24,11 +26,14 @@ exit "\${STUB_EXIT:-0}"
 chmodSync(stub, 0o755);
 process.env.NOTES_HOOK_BIN = stub;
 process.env.STUB_ARGS = argsFile;
+const pidsFile = join(dir, "pids.log");
+process.env.STUB_PIDS = pidsFile;
 
 const BLOCK = JSON.stringify({ decision: "block", reason: "store something" });
 function reset() {
   rmSync(argsFile, { force: true });
-  for (const k of ["STUB_SLEEP", "STUB_EXIT", "STUB_START", "STUB_STOP"]) delete process.env[k];
+  rmSync(pidsFile, { force: true });
+  for (const k of ["STUB_SLEEP", "STUB_EXEC_SLEEP", "STUB_HANG", "STUB_EXIT", "STUB_START", "STUB_STOP"]) delete process.env[k];
 }
 // Plugin state is per sessionID and module-wide: every test uses its own ids so earlier tests cannot mask a case.
 let seq = 0;
@@ -36,7 +41,7 @@ const sid = () => `s${++seq}`;
 const calls = () => (existsSync(argsFile) ? readFileSync(argsFile, "utf8").split("\n").filter(Boolean) : []);
 
 // Fake V2 ctx. emitIdle(sessionID) pushes a session.idle event into the subscription.
-async function load({ synthetic = true, put = true } = {}) {
+async function load({ synthetic = true, put = true, putDelay = 0 } = {}) {
   const hooks = {};
   const puts = [];
   const sent = [];
@@ -47,7 +52,7 @@ async function load({ synthetic = true, put = true } = {}) {
     tool: { hook: async (n, f) => { hooks[n] = f; } },
     session: {
       hook: async (n, f) => { hooks[n] = f; },
-      instructions: put ? { entry: { put: async (o) => { puts.push(o); } } } : {},
+      instructions: put ? { entry: { put: async (o) => { if (putDelay) await new Promise((r) => setTimeout(r, putDelay)); puts.push(o); } } } : {},
       ...(synthetic ? { synthetic: async (o) => { sent.push(o); } } : {}),
     },
     event: {
@@ -191,8 +196,20 @@ test("a slow session-start (3 s, over the 2 s limit) is still injected", async (
   h.cleanup();
 });
 
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test("a second prompt during a slow entry.put does not run session-start again", async () => {
+  reset(); process.env.STUB_START = "ONCE";
+  const h = await load({ putDelay: 400 });
+  const id = sid();
+  await Promise.all([h.hooks.prompt({ sessionID: id }), (async () => { await new Promise((r) => setTimeout(r, 200)); await h.hooks.prompt({ sessionID: id }); })()]);
+  assert.equal(calls().filter((c) => c === "session-start").length, 1);
+  assert.equal(h.puts.length, 1);
+  h.cleanup();
+});
+
 test("a session-start that hangs is cut off by the start timeout without throwing", async () => {
-  reset(); process.env.STUB_SLEEP = "30"; process.env.STUB_START = "never";
+  reset(); process.env.STUB_HANG = "30"; process.env.STUB_START = "never";
   process.env.NOTES_HOOK_START_TIMEOUT_MS = "500";
   try {
     const h = await load();
@@ -200,6 +217,10 @@ test("a session-start that hangs is cut off by the start timeout without throwin
     await h.hooks.prompt({ sessionID: sid() });
     assert.ok(Date.now() - t0 < 5000, "returned after the start timeout");
     assert.equal(h.puts.length, 0);
+    const pids = readFileSync(pidsFile, "utf8").split("\n").filter(Boolean).map(Number);
+    assert.equal(pids.length, 2, "stub recorded its shell and its sleep");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(pids.filter(alive), [], "the whole process group was killed");
     h.cleanup();
   } finally {
     delete process.env.NOTES_HOOK_START_TIMEOUT_MS;
@@ -207,7 +228,7 @@ test("a session-start that hangs is cut off by the start timeout without throwin
 });
 
 test("a slow after-write is cut off at 2 s without throwing", async () => {
-  reset(); process.env.STUB_SLEEP = "30";
+  reset(); process.env.STUB_EXEC_SLEEP = "30";
   const h = await load();
   const t0 = Date.now();
   await h.hooks["execute.after"](writeEvt({ sessionID: sid() }));
