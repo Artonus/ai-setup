@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync the work notes repo every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

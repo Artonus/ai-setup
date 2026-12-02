@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Sync the notes vault (a git repo) through its remote.
 #
-#   notes-sync [--root DIR] [--pull-only]
+#   notes-sync [--root DIR] [--pull-only] [--work]
 #
 # Root defaults to $NOTES_DIR or ~/Notes. work/ must be git-ignored; it is never committed or pushed.
 # INDEX.md (generated, lists work/ notes) is kept out through .git/info/exclude and never committed.
+# --work syncs the vault's work/ directory as its own, separate git repo (remote: the company's
+# host, never the personal one). Root defaults to <vault>/work. It needs work/ to be its own git
+# top level, and refuses when its remote is the personal vault's remote. The secret scan applies.
 # Exit codes: 0 done or nothing to do, 1 secret found (nothing committed), 2 conflict (aborted,
 # <root>/.sync-notice written), 3 unsafe setup (work/ not ignored, work/ or INDEX.md tracked or staged).
 #
@@ -16,40 +19,70 @@ set -u
 
 root="${NOTES_DIR:-$HOME/Notes}"
 pull_only=0
+work_mode=0
+root_given=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --root) root="${2:?--root needs a directory}"; shift 2 ;;
+    --root) root="${2:?--root needs a directory}"; root_given=1; shift 2 ;;
+    --work) work_mode=1; shift ;;
     --pull-only) pull_only=1; shift ;;
     *) echo "notes-sync: unknown argument: $1" >&2; exit 64 ;;
   esac
 done
+
+[ "$work_mode" -eq 1 ] && [ "$root_given" -eq 0 ] && root="$root/work"
 
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ConnectTimeout=5 -o BatchMode=yes"
 export GIT_TERMINAL_PROMPT=0
 
 g() { git -C "$root" -c core.quotepath=off "$@"; }
 
-[ -d "$root/.git" ] || { echo "notes-sync: $root is not a git repository" >&2; exit 0; }
-
-if ! g check-ignore -q work/x; then
-  echo "notes-sync: refusing to run, work/ is not git-ignored in $root" >&2
-  exit 3
+if [ ! -d "$root/.git" ]; then
+  if [ "$work_mode" -eq 1 ]; then
+    echo "notes-sync: refusing to run --work, $root is not its own git repository" >&2
+    exit 3
+  fi
+  echo "notes-sync: $root is not a git repository" >&2
+  exit 0
 fi
 
-# Tracked files are not covered by gitignore: they would still be staged and pushed.
-if [ -n "$(g ls-files -- work/ | head -n 1)" ]; then
-  echo "notes-sync: refusing to run, files under work/ are tracked in $root" >&2
-  exit 3
-fi
-if [ -n "$(g ls-files -- INDEX.md | head -n 1)" ]; then
-  echo "notes-sync: refusing to run, INDEX.md is tracked in $root (it lists work/ notes); git rm --cached INDEX.md" >&2
-  exit 3
+if [ "$work_mode" -eq 1 ]; then
+  # work/ must be a repo of its own, not a path inside the personal vault, and must not share its remote.
+  top="$(g rev-parse --show-toplevel 2> /dev/null)"
+  if [ -z "$top" ] || [ "$(cd "$top" && pwd -P)" != "$(cd "$root" && pwd -P)" ]; then
+    echo "notes-sync: refusing to run --work, $root is not its own git repository" >&2
+    exit 3
+  fi
+  wremote="$(g remote | head -n 1)"
+  wurl=""
+  [ -n "$wremote" ] && wurl="$(g remote get-url "$wremote" 2> /dev/null)"
+  purl="$(git -C "$root/.." remote get-url origin 2> /dev/null)"
+  if [ -n "$wurl" ] && [ -n "$purl" ] && [ "$wurl" = "$purl" ]; then
+    echo "notes-sync: refusing to run --work, its remote is the personal vault's remote" >&2
+    exit 3
+  fi
+else
+  if ! g check-ignore -q work/x; then
+    echo "notes-sync: refusing to run, work/ is not git-ignored in $root" >&2
+    exit 3
+  fi
+
+  # Tracked files are not covered by gitignore: they would still be staged and pushed.
+  if [ -n "$(g ls-files -- work/ | head -n 1)" ]; then
+    echo "notes-sync: refusing to run, files under work/ are tracked in $root" >&2
+    exit 3
+  fi
+  if [ -n "$(g ls-files -- INDEX.md | head -n 1)" ]; then
+    echo "notes-sync: refusing to run, INDEX.md is tracked in $root (it lists work/ notes); git rm --cached INDEX.md" >&2
+    exit 3
+  fi
 fi
 
 # Keep the notice file and the generated index out of commits.
 exclude="$root/.git/info/exclude"
 mkdir -p "$root/.git/info"
-for pat in .sync-notice /INDEX.md; do
+if [ "$work_mode" -eq 1 ]; then pats=".sync-notice"; else pats=".sync-notice /INDEX.md"; fi
+for pat in $pats; do
   grep -qxF "$pat" "$exclude" 2> /dev/null || printf '%s\n' "$pat" >> "$exclude"
 done
 
@@ -128,7 +161,7 @@ g add -A
 # Last line of defence for work/ and INDEX.md: a negation rule in .gitignore or a case variant
 # (Work/ on a case-insensitive filesystem) gets past the check above.
 # -z keeps git from quoting odd names (quote, tab, non-ASCII); tr instead of grep -z for BSD grep.
-if g diff --cached --name-only -z --no-renames | tr '\0' '\n' | grep -qiE '^(work/|index\.md$)'; then
+if [ "$work_mode" -eq 0 ] && g diff --cached --name-only -z --no-renames | tr '\0' '\n' | grep -qiE '^(work/|index\.md$)'; then
   g reset -q
   echo "notes-sync: refusing to commit, work/ or INDEX.md is staged in $root (check .gitignore)" >&2
   exit 3

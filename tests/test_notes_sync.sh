@@ -375,3 +375,62 @@ test_notes_sync_allow_list_skips_listed_paths_only() {
   assert_eq 1 "$(ns_remote_count)" "synced"
   assert_missing "$T/a/.git/notes-sync.secret-notice"
 }
+
+# work_setup: personal vault $T/a (remote $T/remote.git) with work/ ignored, plus work/ as its own repo
+# with its own bare remote $T/work-remote.git.
+work_setup() {
+  ns_setup
+  git init -q --bare -b main "$T/work-remote.git"
+  mkdir -p "$T/a/work"
+  git -C "$T/a/work" init -q -b main
+  git -C "$T/a/work" remote add origin "$T/work-remote.git"
+  printf 'incident notes\n' > "$T/a/work/n.md"
+}
+
+test_notes_sync_work_mode_syncs_the_nested_repo_only() {
+  work_setup
+  local rc=0
+  ns --work --root "$T/a/work" > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "exit code"
+  assert_eq 1 "$(git -C "$T/work-remote.git" log --format=%s main | grep -c '^sync$')" "work remote has the commit"
+  assert_eq 0 "$(ns_remote_count)" "personal remote untouched"
+  assert_eq "" "$(git -C "$T/a" status --porcelain)" "personal vault stays clean"
+}
+
+test_notes_sync_work_mode_defaults_root_to_vault_work() {
+  work_setup
+  local rc=0
+  NOTES_DIR="$T/a" ns --work > /dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" "exit code"
+  assert_eq 1 "$(git -C "$T/work-remote.git" log --format=%s main | grep -c '^sync$')" "work remote has the commit"
+}
+
+test_notes_sync_work_mode_refuses_without_own_repo() {
+  ns_setup
+  mkdir -p "$T/a/work"
+  printf 'x\n' > "$T/a/work/n.md"
+  local out rc=0
+  out="$(ns --work --root "$T/a/work" 2>&1)" || rc=$?
+  assert_eq 3 "$rc" "exit code"
+  assert_contains "$out" "not its own git repository" "reason"
+}
+
+test_notes_sync_work_mode_refuses_the_personal_remote() {
+  work_setup
+  git -C "$T/a/work" remote set-url origin "$T/remote.git"
+  local out rc=0
+  out="$(ns --work --root "$T/a/work" 2>&1)" || rc=$?
+  assert_eq 3 "$rc" "exit code"
+  assert_contains "$out" "personal vault's remote" "reason"
+  assert_eq 0 "$(ns_remote_count)" "nothing pushed"
+}
+
+test_notes_sync_work_mode_scans_for_secrets() {
+  work_setup
+  printf 'token = abcdefgh12345678\n' > "$T/a/work/creds.md"
+  local out rc=0
+  out="$(ns --work --root "$T/a/work" 2>&1)" || rc=$?
+  assert_eq 1 "$rc" "exit code"
+  assert_contains "$out" "creds.md:1" "hit named"
+  assert_eq 0 "$(git -C "$T/work-remote.git" log --format=%s main 2> /dev/null | grep -c '^sync$')" "nothing pushed"
+}

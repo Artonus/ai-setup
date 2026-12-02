@@ -180,6 +180,24 @@ systemctl --user enable --now notes-sync.timer
 systemctl --user list-timers notes-sync.timer   # log: journalctl --user -u notes-sync
 ```
 
+### Work notes backup (`work/`)
+
+`work/` is never part of the personal vault. On the work laptop it is its own git repo, backed up to
+the company's Bitbucket with `notes-sync --work` (same pull, secret scan, commit and push; it
+refuses unless `work/` is its own repo and its remote differs from the personal vault's). One-time
+setup, with the company remote URL:
+
+```sh
+git -C ~/Notes/work init -b master
+git -C ~/Notes/work remote add origin <company bitbucket url>
+notes-sync --work   # first run: scan, commit, push
+```
+
+Scan hits are listed in `~/Notes/work/.git/info/notes-sync-allow` when they are false positives. Run
+it from a timer on the work laptop only: copy `tools/lib/notes-sync-work.service.tpl` (with `@HOME@`
+replaced) and `notes-sync-work.timer` to `~/.config/systemd/user/` as `notes-sync-work.*` and enable
+the timer like the vault timer above. Do not install it on the Mac, which has no `work/`.
+
 After the first sync on each machine, `git -C ~/Notes status` must be clean and `git -C ~/Notes log -1`
 must match on both. `work/` exists only on the work laptop.
 
