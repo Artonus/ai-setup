@@ -153,6 +153,36 @@ which is its own git repo synced to a private GitHub repo. The `notes` skill hol
 - `notes-hook` runs from the session-start, after-write and stop hooks: it pulls, rebuilds the
   index and syncs in the background at most once a minute.
 
+### Sync timer
+
+Hooks sync while a session runs; a timer covers the time between sessions. `notes-sync` exits 0 when
+there is nothing to do, so a failed run (offline, conflict, secret) only shows up in the log and in
+the notice files the session-start hook prints. Install it by hand on each machine. Run
+`notes-sync` once first and check it ends cleanly.
+
+macOS (`launchd`):
+
+```sh
+sed "s|@HOME@|$HOME|g" tools/lib/notes-sync.plist.tpl > ~/Library/LaunchAgents/com.ai-setup.notes-sync.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ai-setup.notes-sync.plist
+launchctl kickstart gui/$(id -u)/com.ai-setup.notes-sync   # run now; log: ~/Library/Logs/notes-sync.log
+# remove: launchctl bootout gui/$(id -u)/com.ai-setup.notes-sync
+```
+
+Linux (`systemd` user timer):
+
+```sh
+mkdir -p ~/.config/systemd/user
+sed "s|@HOME@|$HOME|g" tools/lib/notes-sync.service.tpl > ~/.config/systemd/user/notes-sync.service
+cp tools/lib/notes-sync.timer ~/.config/systemd/user/notes-sync.timer
+systemctl --user daemon-reload
+systemctl --user enable --now notes-sync.timer
+systemctl --user list-timers notes-sync.timer   # log: journalctl --user -u notes-sync
+```
+
+After the first sync on each machine, `git -C ~/Notes status` must be clean and `git -C ~/Notes log -1`
+must match on both. `work/` exists only on the work laptop.
+
 ## Notes
 
 Checked against the official docs (2026-10-02; OpenCode V2 on 2026-10-16):
