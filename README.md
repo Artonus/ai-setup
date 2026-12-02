@@ -20,7 +20,7 @@ this repo.
 | `opencode/plugins/` | OpenCode-only plugins; `plugins/agent-guard` is the OpenCode side of the guard, linked into `~/.config/opencode/plugins` |
 | `tools/bin/agent-guard` | The guard itself (decision engine plus the Claude Code hook adapter `agent-guard claude`), linked into `~/bin` |
 | `kilo/` | `kilo.json` for Kilo (an OpenCode V1 fork, V1 keys: `mcp.<name>` with `enabled`, `permission`, `plugin`), linked into `~/.config/kilo` next to `AGENTS.md` |
-| `tools/bin/`, `tools/lib/` | Helper scripts, linked into `~/bin` (put it on `PATH`): `agent-memory-smoke`, the notes vault tools `notes-index`, `notes-sync` and `notes-hook` (see "Notes vault"), and the meeting tools (Ubuntu: PulseAudio, ffmpeg, Whisper). `meeting-rec start\|stop\|status` records a meeting into `~/recordings` (stereo: left = remote, right = your mic, plus a `meeting-*.json` sidecar). `meeting-daemon` serves a Tampermonkey userscript for Google Meet that starts and stops it. `meeting-transcribe` turns recordings into transcripts in `~/notes` (`Me:` / `Remote:` / `Remote N:` via `tools/lib/merge-tracks.py`; optional diarization and notes agent). `meeting-notes-run` writes the meeting note into the notes vault (`$NOTES_DIR/work/Meetings`; the vault must exist, Trilium is no longer used there), `meeting-notify`, `meeting-cleanup`, `meeting-wer` and `meeting-wer-prep` do the rest, see `docs/asr-eval.md` for choosing a model. Tests: `bash tests/run.sh`; the overlay can add its own tools |
+| `tools/bin/`, `tools/lib/` | Helper scripts, linked into `~/bin` (put it on `PATH`): the notes vault tools `notes-index`, `notes-sync` and `notes-hook` (see "Notes vault"), and the meeting tools (Ubuntu: PulseAudio, ffmpeg, Whisper). `meeting-rec start\|stop\|status` records a meeting into `~/recordings` (stereo: left = remote, right = your mic, plus a `meeting-*.json` sidecar). `meeting-daemon` serves a Tampermonkey userscript for Google Meet that starts and stops it. `meeting-transcribe` turns recordings into transcripts in `~/notes` (`Me:` / `Remote:` / `Remote N:` via `tools/lib/merge-tracks.py`; optional diarization and notes agent). `meeting-notes-run` writes the meeting note into the notes vault (`$NOTES_DIR/work/Meetings`; the vault must exist), `meeting-notify`, `meeting-cleanup`, `meeting-wer` and `meeting-wer-prep` do the rest, see `docs/asr-eval.md` for choosing a model. Tests: `bash tests/run.sh`; the overlay can add its own tools |
 | `overlay.example/` | Template for a private work overlay |
 
 ## Install
@@ -72,8 +72,8 @@ export AI_SETUP_OVERLAY=~/work/ai-setup-private   # e.g. in your work machine's 
 ## MCP servers (OpenCode)
 
 `opencode/opencode.json` declares `context7` (key from `CONTEXT7_API_KEY`), `todoist` and `linear` (both OAuth in
-the browser on first use; Linear is the tracker for personal work, Jira exists only in the work overlay), `trilium` (URL from `TRILIUM_MCP_URL`, token from `TRILIUM_MCP_TOKEN`), `firecrawl` (local via `npx -y firecrawl-mcp`, key from `FIRECRAWL_API_KEY`), `playwright` (local, run with
-the globally installed `playwright-mcp`; uses the installed Google Chrome), `agent-memory` (remote, see below) and `google-calendar`. Google Calendar ships **disabled**: it needs a
+the browser on first use; Linear is the tracker for personal work, Jira exists only in the work overlay), `firecrawl` (local via `npx -y firecrawl-mcp`, key from `FIRECRAWL_API_KEY`), `playwright` (local, run with
+the globally installed `playwright-mcp`; uses the installed Google Chrome), and `google-calendar`. Google Calendar ships **disabled**: it needs a
 Google Cloud project with the Calendar API and Calendar MCP API enabled and a web OAuth client.
 Export `GOOGLE_MCP_CLIENT_ID` and `GOOGLE_MCP_CLIENT_SECRET`, set
 `mcp.servers.google-calendar.disabled` to `false` in your overlay's `opencode/opencode.json`,
@@ -95,20 +95,8 @@ by asking OpenCode: "Tell me about your superpowers".
 Claude Code reads user-scope MCP servers from `~/.claude.json`, not `settings.json`, so
 `install.sh` merges `claude/mcp.json` (and the overlay's copy) into that file's `mcpServers`.
 Your other servers and Claude Code's own state are left alone; servers removed from the repo are
-removed on the next run, and `--uninstall` takes ours back out. `trilium` reads its token from
-`${TRILIUM_MCP_TOKEN}`, expanded by Claude Code at startup. `playwright` is a stdio server
+removed on the next run, and `--uninstall` takes ours back out. `playwright` is a stdio server
 started with `npx`, so Node.js must be on `PATH`. Kilo gets the same servers in `kilo/kilo.json`.
-
-`agent-memory` is the agents' memory: a self-hosted Graphiti knowledge graph on FalkorDB, running on the
-homelab server behind Traefik. The server has no authentication of its own, so there are two ways in: an
-internal hostname (LAN and Tailscale only, no credentials) and a public hostname behind the Cloudflare proxy
-with Traefik basic auth, for networks where Tailscale does not work (a company VPN). Export `AGENT_MEMORY_URL`
-(the `/mcp` endpoint, no trailing slash: `/mcp/` redirects to plain http) and, for the public hostname only,
-`AGENT_MEMORY_BASIC_AUTH` (see `SECRETS.md`). Facts are namespaced by `group_id`
-(`personal`, `work`), and a new fact that contradicts an old one invalidates it while keeping its history.
-The stack lives in the homelab repo (`agent-memory/`), not here. `tools/bin/agent-memory-smoke` checks a
-running server: write and find, contradiction, group isolation and duplicate episodes
-(`AGENT_MEMORY_URL=... agent-memory-smoke`; Python 3.9+, standard library only).
 
 ## Agent guard
 

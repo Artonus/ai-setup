@@ -1,22 +1,8 @@
 {
   "mcpServers": {
-    "trilium": {
-      "type": "http",
-      "url": "${TRILIUM_MCP_URL}",
-      "headers": {
-        "Authorization": "Bearer ${TRILIUM_MCP_TOKEN}"
-      }
-    },
     "linear": {
       "type": "http",
       "url": "https://mcp.linear.app/mcp"
-    },
-    "agent-memory": {
-      "type": "http",
-      "url": "${AGENT_MEMORY_URL}",
-      "headers": {
-        "Authorization": "Basic ${AGENT_MEMORY_BASIC_AUTH:-}"
-      }
     },
     "playwright": {
       "type": "stdio",

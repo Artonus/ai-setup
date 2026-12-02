@@ -188,15 +188,8 @@ test_layout_opencode_skill_denies_are_v2_permission_rules() {
   if jq -e '[.permissions[] | select(.action == "skill" and .resource == "tdd" and .effect == "deny")] | length == 1' "$o" >/dev/null; then ok; else fail "skill deny rules missing"; fi
 }
 
-test_layout_opencode_declares_trilium_with_env_bearer_token() {
-  local o="$ROOT/opencode/opencode.json"
-  if jq -e '.mcp.servers.trilium.type == "remote" and .mcp.servers.trilium.url == "{env:TRILIUM_MCP_URL}" and .mcp.servers.trilium.disabled == false' "$o" >/dev/null; then ok; else fail "trilium MCP not declared"; fi
-  if jq -e '.mcp.servers.trilium.headers.Authorization == "Bearer {env:TRILIUM_MCP_TOKEN}"' "$o" >/dev/null; then ok; else fail "trilium must use an env bearer token"; fi
-}
-
-test_layout_claude_mcp_json_declares_trilium_with_env_bearer_token() {
+test_layout_claude_mcp_json_headers_are_env_references() {
   local m="$ROOT/claude/mcp.json"
-  if jq -e '.mcpServers.trilium.type == "http" and .mcpServers.trilium.url == "${TRILIUM_MCP_URL}"' "$m" >/dev/null; then ok; else fail "trilium not declared in claude/mcp.json"; fi
   if jq -e '[.mcpServers[].headers // {} | to_entries[].value] | all(test("^(Bearer|Basic) \\$\\{[A-Z0-9_]+(:-)?\\}$"))' "$m" >/dev/null; then ok; else fail "claude MCP header is not a \${VAR} reference"; fi
 }
 
@@ -229,18 +222,6 @@ test_layout_matt_workflow_skills_are_not_switched_off() {
   done
 }
 
-test_layout_agent_memory_mcp_is_wired_everywhere() {
-  if jq -e '.mcpServers["agent-memory"] | .type == "http" and .url == "${AGENT_MEMORY_URL}"' "$ROOT/claude/mcp.json" >/dev/null; then ok; else fail "claude/mcp.json lacks agent-memory"; fi
-  if jq -e '.mcp.servers["agent-memory"] | .type == "remote" and .url == "{env:AGENT_MEMORY_URL}" and .disabled == false' "$ROOT/opencode/opencode.json" >/dev/null; then ok; else fail "opencode.json lacks agent-memory"; fi
-  if jq -e '.mcp["agent-memory"] | .type == "remote" and .url == "{env:AGENT_MEMORY_URL}" and .enabled == true' "$ROOT/kilo/kilo.json" >/dev/null; then ok; else fail "kilo.json lacks agent-memory"; fi
-}
-
-test_layout_agent_memory_sends_basic_auth_from_env() {
-  if jq -e '.mcpServers["agent-memory"].headers.Authorization == "Basic ${AGENT_MEMORY_BASIC_AUTH:-}"' "$ROOT/claude/mcp.json" >/dev/null; then ok; else fail "claude/mcp.json agent-memory lacks the basic-auth header from env"; fi
-  if jq -e '.mcp.servers["agent-memory"].headers.Authorization == "Basic {env:AGENT_MEMORY_BASIC_AUTH}"' "$ROOT/opencode/opencode.json" >/dev/null; then ok; else fail "opencode.json agent-memory lacks the basic-auth header from env"; fi
-  if jq -e '.mcp["agent-memory"].headers.Authorization == "Basic {env:AGENT_MEMORY_BASIC_AUTH}"' "$ROOT/kilo/kilo.json" >/dev/null; then ok; else fail "kilo.json agent-memory lacks the basic-auth header from env"; fi
-}
-
 test_layout_memory_search_is_gone() {
   if jq -e 'has("memory-search") | not' <(jq '.mcpServers' "$ROOT/claude/mcp.json") >/dev/null; then ok; else fail "claude/mcp.json still has memory-search"; fi
   if jq -e '.mcp.servers | has("memory-search") | not' "$ROOT/opencode/opencode.json" >/dev/null; then ok; else fail "opencode.json still has memory-search"; fi
@@ -250,12 +231,6 @@ test_layout_memory_search_is_gone() {
 
 test_layout_no_literal_memory_host_in_configs() {
   if ! grep -l 'artonus.net' "$ROOT/claude/mcp.json" "$ROOT/opencode/opencode.json" "$ROOT/kilo/kilo.json" >/dev/null 2>&1; then ok; else fail "a config contains the literal homelab hostname"; fi
-}
-
-test_layout_agents_md_memory_section_uses_agent_memory() {
-  local f="$ROOT/shared/AGENTS.md"
-  if grep -q 'agent-memory' "$f" && grep -q 'search_memory_facts' "$f" && grep -q 'add_memory' "$f"; then ok; else fail "AGENTS.md memory section does not describe agent-memory"; fi
-  if ! grep -qE 'memory_search|#core|memory-search' "$f"; then ok; else fail "AGENTS.md still mentions the old Trilium memory tools"; fi
 }
 
 test_layout_meeting_notes_agent_has_shared_frontmatter() {
@@ -292,4 +267,24 @@ test_layout_notes_skill_exists_with_frontmatter() {
   if [ "$(head -1 "$f")" = "---" ]; then ok; else fail "notes skill does not start with frontmatter"; fi
   if grep -q '^name: notes$' "$f"; then ok; else fail "notes skill lacks name: notes"; fi
   if grep -q '^description: ' "$f"; then ok; else fail "notes skill lacks a description line"; fi
+}
+
+test_layout_agents_md_points_to_notes_skill() {
+  local f="$ROOT/shared/AGENTS.md"
+  if grep -q '`notes` skill' "$f"; then ok; else fail "AGENTS.md does not point to the notes skill"; fi
+  if ! grep -qiE 'agent-memory|trilium|search_memory_facts|add_memory' "$f"; then ok; else fail "AGENTS.md still mentions agent-memory or Trilium"; fi
+}
+
+test_layout_no_agent_memory_or_trilium_mcp_entries() {
+  local n
+  for n in agent-memory trilium; do
+    if jq -e --arg n "$n" '.mcpServers | has($n) | not' "$ROOT/claude/mcp.json" >/dev/null; then ok; else fail "claude/mcp.json still has $n"; fi
+    if jq -e --arg n "$n" '.mcp.servers | has($n) | not' "$ROOT/opencode/opencode.json" >/dev/null; then ok; else fail "opencode.json still has $n"; fi
+    if jq -e --arg n "$n" '.mcp | has($n) | not' "$ROOT/kilo/kilo.json" >/dev/null; then ok; else fail "kilo.json still has $n"; fi
+  done
+}
+
+test_layout_trilium_skill_removed() {
+  if [ ! -e "$ROOT/shared/skills/trilium-notes" ]; then ok; else fail "shared/skills/trilium-notes still exists"; fi
+  if [ ! -e "$ROOT/tools/bin/agent-memory-smoke" ]; then ok; else fail "tools/bin/agent-memory-smoke still exists"; fi
 }

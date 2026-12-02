@@ -23,22 +23,6 @@
         "url": "https://mcp.linear.app/mcp",
         "disabled": false
       },
-      "trilium": {
-        "type": "remote",
-        "url": "{env:TRILIUM_MCP_URL}",
-        "disabled": false,
-        "headers": {
-          "Authorization": "Bearer {env:TRILIUM_MCP_TOKEN}"
-        }
-      },
-      "agent-memory": {
-        "type": "remote",
-        "url": "{env:AGENT_MEMORY_URL}",
-        "disabled": false,
-        "headers": {
-          "Authorization": "Basic {env:AGENT_MEMORY_BASIC_AUTH}"
-        }
-      },
       "playwright": {
         "type": "local",
         "command": ["playwright-mcp"],

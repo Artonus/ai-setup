@@ -5,7 +5,7 @@ description: Use when recalling or storing facts, when the user asks what was de
 
 # Notes and memory in ~/Notes
 
-Agent memory and the user's notes are Markdown files in one vault, `~/Notes` (override with `$NOTES_DIR`). The vault is its own git repo, synced through GitHub. This skill is the single source of rules. It replaces the Memory and Notes sections of `AGENTS.md` and the `trilium-notes` skill.
+Agent memory and the user's notes are Markdown files in one vault, `~/Notes` (override with `$NOTES_DIR`). The vault is its own git repo, synced through GitHub. This skill is the single source of rules; `AGENTS.md` only points here.
 
 ## Layout
 
@@ -38,13 +38,13 @@ At session start the hook injects the index and these rules. Do not ask the user
 - Work content goes under `work/`, never outside it.
 - Search first. When a fact changes, edit the file in place and set `updated`. Git keeps the history.
 - Write dated, plain sentences that name their subject ("As of 2026-12-01 the billing retry job is owned by team Beta.").
-- Reuse existing tags from the index. The vocabulary is fixed: add a new tag only when none fits.
+- Reuse existing tags from the index. Add a new tag only when none fits, and keep it short and lowercase.
 - Never store secrets, tokens or credentials.
 - Never delete or move a note without the user's confirmation.
 - Do not commit or push in the vault. `notes-sync` pulls, scans for secrets, commits as `sync` and pushes after a write, at most once a minute.
 - Skip trivia, temporary debugging output and anything already stored.
 
-When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited and nothing was stored: "Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."
+When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited outside the vault and nothing was written to the vault: "Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."
 
 ## Tools
 
