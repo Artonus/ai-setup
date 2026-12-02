@@ -30,6 +30,9 @@ function reset() {
   rmSync(argsFile, { force: true });
   for (const k of ["STUB_SLEEP", "STUB_EXIT", "STUB_START", "STUB_STOP"]) delete process.env[k];
 }
+// Plugin state is per sessionID and module-wide: every test uses its own ids so earlier tests cannot mask a case.
+let seq = 0;
+const sid = () => `s${++seq}`;
 const calls = () => (existsSync(argsFile) ? readFileSync(argsFile, "utf8").split("\n").filter(Boolean) : []);
 
 // Fake V2 ctx. emitIdle(sessionID) pushes a session.idle event into the subscription.
@@ -80,12 +83,13 @@ test("setup is a no-op on a V1-style ctx", async () => {
 test("session start injects the notes-hook output once per session", async () => {
   reset(); process.env.STUB_START = "INDEX TEXT";
   const h = await load();
-  await h.hooks.prompt({ sessionID: "s1" });
-  await h.hooks.prompt({ sessionID: "s1" });
-  await h.hooks.prompt({ sessionID: "s2" });
+  const [a, b] = [sid(), sid()];
+  await h.hooks.prompt({ sessionID: a });
+  await h.hooks.prompt({ sessionID: a });
+  await h.hooks.prompt({ sessionID: b });
   assert.deepEqual(h.puts.map((p) => [p.sessionID, p.key, p.value]), [
-    ["s1", "notes-index", "INDEX TEXT"],
-    ["s2", "notes-index", "INDEX TEXT"],
+    [a, "notes-index", "INDEX TEXT"],
+    [b, "notes-index", "INDEX TEXT"],
   ]);
   assert.equal(calls().filter((c) => c === "session-start").length, 2);
   h.cleanup();
@@ -94,15 +98,30 @@ test("session start injects the notes-hook output once per session", async () =>
 test("session start with empty output injects nothing", async () => {
   reset();
   const h = await load();
-  await h.hooks.prompt({ sessionID: "s1" });
+  const id = sid();
+  for (let i = 0; i < 3; i++) await h.hooks.prompt({ sessionID: id });
   assert.equal(h.puts.length, 0);
+  assert.equal(calls().filter((c) => c === "session-start").length, 2, "retried once, then capped at 2 attempts");
+  h.cleanup();
+});
+
+test("a session whose first attempt was empty is injected on the retry", async () => {
+  reset();
+  const h = await load();
+  const id = sid();
+  await h.hooks.prompt({ sessionID: id });
+  process.env.STUB_START = "LATE INDEX";
+  await h.hooks.prompt({ sessionID: id });
+  await h.hooks.prompt({ sessionID: id });
+  assert.deepEqual(h.puts.map((p) => p.value), ["LATE INDEX"]);
+  assert.equal(calls().filter((c) => c === "session-start").length, 2);
   h.cleanup();
 });
 
 test("session start without instructions.entry.put skips silently", async () => {
   reset(); process.env.STUB_START = "X";
   const h = await load({ put: false });
-  await h.hooks.prompt({ sessionID: "s1" });
+  await h.hooks.prompt({ sessionID: sid() });
   assert.equal(h.puts.length, 0);
   h.cleanup();
 });
@@ -138,9 +157,11 @@ test("error status, non-edit tools and missing path do nothing", async () => {
 test("a failing notes-hook never throws", async () => {
   reset(); process.env.STUB_EXIT = "3"; process.env.STUB_STOP = BLOCK;
   const h = await load();
-  await h.hooks.prompt({ sessionID: "s1" });
+  const id = sid();
+  await h.hooks.prompt({ sessionID: id });
   await h.hooks["execute.after"](writeEvt());
-  await h.emitIdle("s1");
+  await h.emitIdle(id);
+  assert.equal(calls().filter((c) => c === "session-start").length, 1, "the hook really ran");
   assert.equal(h.puts.length, 0);
   assert.equal(h.sent.length, 0);
   h.cleanup();
@@ -152,45 +173,83 @@ test("a missing notes-hook binary never throws", async () => {
   process.env.NOTES_HOOK_BIN = join(dir, "does-not-exist");
   try {
     const h = await load();
-    await h.hooks.prompt({ sessionID: "s1" });
+    const id = sid();
+    await h.hooks.prompt({ sessionID: id });
     await h.hooks["execute.after"](writeEvt());
-    await h.emitIdle("s1");
+    await h.emitIdle(id);
     h.cleanup();
   } finally {
     process.env.NOTES_HOOK_BIN = saved;
   }
 });
 
-test("a slow notes-hook is cut off and never throws", async () => {
-  reset(); process.env.STUB_SLEEP = "5"; process.env.STUB_START = "late";
+test("a slow session-start (3 s, over the 2 s limit) is still injected", async () => {
+  reset(); process.env.STUB_SLEEP = "3"; process.env.STUB_START = "SLOW INDEX";
+  const h = await load();
+  await h.hooks.prompt({ sessionID: sid() });
+  assert.deepEqual(h.puts.map((p) => p.value), ["SLOW INDEX"]);
+  h.cleanup();
+});
+
+test("a session-start that hangs is cut off by the start timeout without throwing", async () => {
+  reset(); process.env.STUB_SLEEP = "30"; process.env.STUB_START = "never";
+  process.env.NOTES_HOOK_START_TIMEOUT_MS = "500";
+  try {
+    const h = await load();
+    const t0 = Date.now();
+    await h.hooks.prompt({ sessionID: sid() });
+    assert.ok(Date.now() - t0 < 5000, "returned after the start timeout");
+    assert.equal(h.puts.length, 0);
+    h.cleanup();
+  } finally {
+    delete process.env.NOTES_HOOK_START_TIMEOUT_MS;
+  }
+});
+
+test("a slow after-write is cut off at 2 s without throwing", async () => {
+  reset(); process.env.STUB_SLEEP = "30";
   const h = await load();
   const t0 = Date.now();
-  await h.hooks.prompt({ sessionID: "s1" });
-  assert.ok(Date.now() - t0 < 4000, "returns after the 2 s timeout");
-  assert.equal(h.puts.length, 0);
+  await h.hooks["execute.after"](writeEvt({ sessionID: sid() }));
+  const took = Date.now() - t0;
+  assert.ok(took >= 1500 && took < 5000, `cut off near 2 s (took ${took} ms)`);
   h.cleanup();
+});
+
+test("setup is wrapped: a throwing ctx yields a no-op cleanup", async () => {
+  const cleanup = await plugin.setup({ tool: { hook: async () => { throw new Error("boom"); } } });
+  assert.equal(typeof cleanup, "function");
+  cleanup();
 });
 
 test("idle with block output sends one synthetic message, the second idle none", async () => {
   reset(); process.env.STUB_STOP = BLOCK;
   const h = await load();
-  await h.emitIdle("s1");
-  await h.emitIdle("s1");
-  assert.deepEqual(h.sent, [{ sessionID: "s1", text: "store something" }]);
-  assert.ok(calls().includes("before-stop --session s1"));
+  const id = sid();
+  await h.emitIdle(id);
+  await h.emitIdle(id);
+  assert.deepEqual(h.sent, [{ sessionID: id, text: "store something" }]);
+  assert.equal(calls().filter((c) => c === `before-stop --session ${id}`).length, 1);
   h.cleanup();
 });
 
-test("idle without block output or without ctx.session.synthetic sends nothing", async () => {
+test("idle without block output sends nothing", async () => {
   reset();
-  let h = await load();
-  await h.emitIdle("s1");
+  const h = await load();
+  const id = sid();
+  await h.emitIdle(id);
+  assert.ok(calls().includes(`before-stop --session ${id}`), "before-stop was consulted");
   assert.equal(h.sent.length, 0);
   h.cleanup();
-  process.env.STUB_STOP = BLOCK;
-  h = await load({ synthetic: false });
-  await h.emitIdle("s1");
+});
+
+test("idle without ctx.session.synthetic does not even consult notes-hook", async () => {
+  reset(); process.env.STUB_STOP = BLOCK;
+  const h = await load({ synthetic: false });
+  const id = sid();
+  await h.emitIdle(id);
   assert.equal(h.sent.length, 0);
+  assert.equal(calls().filter((c) => c.startsWith("before-stop")).length, 0, "before-stop not run, so the state flag is not burnt");
   h.cleanup();
 });
 
