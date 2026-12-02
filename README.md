@@ -71,7 +71,7 @@ export AI_SETUP_OVERLAY=~/work/ai-setup-private   # e.g. in your work machine's 
 
 ## MCP servers (OpenCode)
 
-`opencode/opencode.json` declares `context7` (key from `CONTEXT7_API_KEY`), `todoist` and `linear` (both OAuth in
+`opencode/opencode.json` declares `context7` (key from `CONTEXT7_API_KEY`), `linear` (OAuth in
 the browser on first use; Linear is the tracker for personal work, Jira exists only in the work overlay), `firecrawl` (local via `npx -y firecrawl-mcp`, key from `FIRECRAWL_API_KEY`), `playwright` (local, run with
 the globally installed `playwright-mcp`; uses the installed Google Chrome), and `google-calendar`. Google Calendar ships **disabled**: it needs a
 Google Cloud project with the Calendar API and Calendar MCP API enabled and a web OAuth client.

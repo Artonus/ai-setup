@@ -26,12 +26,12 @@ Cloud project, create a web OAuth client, export the two variables, set
 
 | Service | Command or action |
 |---|---|
-| Todoist MCP (OpenCode) | Opens the browser on first use, or `opencode mcp auth todoist` |
+| Linear MCP (OpenCode) | Opens the browser on first use, or `opencode mcp auth linear` |
 
 ## Claude Code
 
 Export `FIRECRAWL_API_KEY` for `firecrawl`; nothing else for the base setup. The `context7` plugin and the claude.ai connectors
-(Todoist, Google Calendar) authenticate inside Claude Code (`/mcp`) or in claude.ai settings.
+(Google Calendar) authenticate inside Claude Code (`/mcp`) or in claude.ai settings.
 
 ## Check it
 

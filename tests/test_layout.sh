@@ -121,10 +121,9 @@ test_layout_agents_md_has_context7_guidance() {
   assert_contains "$a" "query-docs" "AGENTS.md names the query step"
 }
 
-test_layout_opencode_declares_todoist_with_automatic_oauth() {
-  local o="$ROOT/opencode/opencode.json"
-  if jq -e '.mcp.servers.todoist.type == "remote" and .mcp.servers.todoist.url == "https://ai.todoist.net/mcp" and .mcp.servers.todoist.disabled == false' "$o" >/dev/null; then ok; else fail "todoist MCP not declared"; fi
-  if jq -e '.mcp.servers.todoist | has("headers") | not' "$o" >/dev/null; then ok; else fail "todoist should use OAuth, not headers"; fi
+test_layout_todoist_mcp_is_not_declared() {
+  if jq -e '.mcp.servers | has("todoist")' "$ROOT/opencode/opencode.json" >/dev/null; then fail "todoist MCP still declared in opencode.json"; else ok; fi
+  if jq -e '.mcp | has("todoist")' "$ROOT/kilo/kilo.json" >/dev/null; then fail "todoist MCP still declared in kilo.json"; else ok; fi
 }
 
 test_layout_linear_mcp_uses_oauth_in_every_tool() {

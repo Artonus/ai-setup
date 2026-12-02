@@ -13,11 +13,6 @@
           "CONTEXT7_API_KEY": "{env:CONTEXT7_API_KEY}"
         }
       },
-      "todoist": {
-        "type": "remote",
-        "url": "https://ai.todoist.net/mcp",
-        "disabled": false
-      },
       "linear": {
         "type": "remote",
         "url": "https://mcp.linear.app/mcp",
