@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 # Shared helpers for the plain-bash test suite. Sourced by tests/run.sh.
 
+# agent-guard always treats /tmp as an allowed temp root, so sandboxes under /tmp (Linux mktemp) make its
+# path tests answer "none" instead of "ask". Keep every mktemp -d of the suite outside /tmp.
+case "${TMPDIR:-}" in
+  "" | /tmp | /tmp/*)
+    _cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+    mkdir -p "$_cache" 2>/dev/null &&
+      TMPDIR="$(mktemp -d -p "$_cache" ai-setup-tests.XXXXXX)" && export TMPDIR &&
+      trap 'rm -rf "$TMPDIR"' EXIT
+    unset _cache
+    ;;
+esac
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 PASS=0
 FAIL=0
