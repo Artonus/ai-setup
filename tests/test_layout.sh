@@ -241,6 +241,17 @@ test_layout_meeting_notes_agent_has_shared_frontmatter() {
   assert_contains "$(cat "$f")" "name: meeting-notes" "agent name matches the filename"
 }
 
+test_layout_notes_keeper_agent_runs_on_haiku_in_both_tools() {
+  local s="$ROOT/shared/agents/notes-keeper.md" o="$ROOT/opencode/agents/notes-keeper.md"
+  if [ -f "$s" ] && [ -f "$o" ]; then ok; else fail "missing shared or opencode notes-keeper agent"; return; fi
+  assert_contains "$(cat "$s")" "model: haiku" "Claude Code copy runs on Haiku"
+  # OpenCode reads a bare 'haiku' as a provider name and frontmatter beats opencode.json,
+  # so its copy carries a provider/model id instead.
+  assert_contains "$(cat "$o")" "model: kilo/anthropic/claude-haiku-5.5" "OpenCode copy runs on Haiku through Kilo"
+  assert_eq "$(sed 's#^model: haiku$#model: kilo/anthropic/claude-haiku-5.5#' "$s")" "$(cat "$o")" "OpenCode copy matches the shared agent apart from the model line"
+  assert_contains "$(cat "$ROOT/shared/skills/notes/SKILL.md")" "notes-keeper" "notes skill points to the notes-keeper agent"
+}
+
 test_layout_meeting_notes_agent_describes_sidecar_labels_and_report() {
   local c; c="$(cat "$ROOT/shared/agents/meeting-notes.md" 2>/dev/null)"
   assert_contains "$c" "meeting-X.json" "agent reads the sidecar next to the transcript"

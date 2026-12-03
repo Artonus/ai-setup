@@ -46,6 +46,15 @@ At session start the hook injects the index and these rules. Do not ask the user
 
 When a session has nothing worth storing, say so in one line. The stop hook nudges once when files were edited outside the vault and nothing was written to the vault: "Store what is worth keeping in memory/ (work facts in work/memory/), or say there is nothing."
 
+## Delegate to notes-keeper
+
+The `notes-keeper` agent runs on a small model and keeps vault work out of your context.
+
+- Send it recall that needs searching or reading several notes; it returns a short answer with paths.
+- Send it vault upkeep: frontmatter and tags, wiki-links and backlinks, duplicates, broken links, bulk edits.
+- Storing one fact: word the fact yourself (you hold the context), then either write it directly or hand the exact wording to `notes-keeper`.
+- A quick `rg` or reading one known note is cheaper done directly.
+
 ## Tools
 
 - `notes-index` rebuilds `INDEX.md` (about 100 lines).
