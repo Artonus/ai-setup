@@ -294,6 +294,7 @@ test_layout_morning_skill_exists_with_rules() {
   assert_contains "$c" "work/Daily" "skill keeps work items under work/Daily"
   assert_contains "$c" "at most 5" "skill caps the shortlist"
   assert_contains "$c" "after the user confirms" "skill gates tracker changes on confirmation"
+  assert_contains "$c" "notes-keeper" "skill uses the notes-keeper agent for the research step"
 }
 
 test_layout_agents_md_points_to_notes_skill() {

@@ -18,7 +18,7 @@ bookkeeping.
 
 - No scheduler, timer or notification in this change (a later nudge is possible).
 - No new service, MCP server or dependency.
-- Work content never leaves `work/`. A personal note must not mention work tasks.
+- Work content stays under `work/` by default. What work detail appears in a personal note is the user's call.
 - No silent changes to the trackers: the skill proposes, the user confirms.
 
 ## Approaches
@@ -38,10 +38,11 @@ Inputs, read in this order:
 Steps:
 1. Merge into one list. Drop duplicates, group by personal and work, flag items that are old or blocked.
 2. Propose a ranked shortlist of at most 5 items for today, each with a one-line reason. Say what was left out.
-3. Ask the user to confirm or reorder (one question, not one per item).
-4. Write the result into today's daily note as `## Today` (ordered checkboxes). Work items go in
-   `work/Daily/YYYY-MM-DD.md`, never in the personal note. Carried-over lines are marked, not deleted.
-5. Offer tracker updates (priority, status, new issues for loose daily-note tasks) and apply them only after
+3. Research: send the shortlist to the `notes-keeper` agent (Haiku) for related notes and past decisions; show them as hints.
+4. Ask the user to confirm or reorder (one question, not one per item).
+5. Write the result into today's daily note as `## Today` (ordered checkboxes). Work items go in
+   `work/Daily/YYYY-MM-DD.md` by default; the user may override where details stay. Carried-over lines are marked, not deleted.
+6. Offer tracker updates (priority, status, new issues for loose daily-note tasks) and apply them only after
    confirmation, following the Linear rules in `AGENTS.md` (search before create, project `Prywatne`).
 
 Rules for the note edits: edit in place, keep the existing frontmatter and header, set `updated`, never delete

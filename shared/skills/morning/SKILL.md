@@ -18,13 +18,14 @@ Read these first, in this order:
 ## Steps
 
 1. **Merge.** Combine everything into one list. A task that appears in both a note and Linear is one entry, not two. Group by personal and work. Flag items that are old (carried over more than 2 days) or blocked.
-2. **Propose.** Show a ranked shortlist of at most 5 items for today, each with a one-line reason, then name what you left out. If there is nothing to rank (no tasks, no carry-overs, no open issues), say so in one line and write nothing.
-3. **Confirm.** Ask one question: confirm the list or give a new order. Do not ask per item.
-4. **Write.** Put the confirmed list in today's note under `## Today` as ordered checkboxes. Work items go only in `work/Daily/YYYY-MM-DD.md`, never in the personal note. Mark carried-over lines as carried; do not delete any of the user's lines.
-5. **Trackers.** Offer priority and status changes in Linear, and new issues for loose tasks in `## Tasks`. Apply them only after the user confirms. Search before creating an issue, and put new personal issues in project `Prywatne`. Work issues follow the `work-tracker` skill.
+2. **Propose.** Draft a ranked shortlist of at most 5 items for today, each with a one-line reason, and note what you left out. If there is nothing to rank (no tasks, no carry-overs, no open issues), say so in one line and write nothing.
+3. **Research.** Send the shortlist to the `notes-keeper` agent (it runs on Haiku) in one call: for each item, ask for related notes and past decisions in the vault, as a short answer with file paths. If `work/` does not exist, say so in the call. Show what it finds as a one-line hint beside the item, and re-rank only if a hint changes the order. If the agent is not available, skip this step.
+4. **Confirm.** Show the list with hints and ask one question: confirm it or give a new order. Do not ask per item. Where an item's details stay, in the personal note or only under `work/`, is the user's call; follow what they say.
+5. **Write.** Put the confirmed list in today's note under `## Today` as ordered checkboxes. By default work items go only in `work/Daily/YYYY-MM-DD.md`, not in the personal note, unless the user says otherwise. Mark carried-over lines as carried; do not delete any of the user's lines.
+6. **Trackers.** Offer priority and status changes in Linear, and new issues for loose tasks in `## Tasks`. Apply them only after the user confirms. Search before creating an issue, and put new personal issues in project `Prywatne`. Work issues follow the `work-tracker` skill.
 
 ## Note rules
 
 - Edit in place. Keep the existing frontmatter and header, and set `updated`.
 - Never write secrets. Never commit in the vault; `notes-sync` handles that.
-- Work content stays under `work/`. A personal note must not mention work tasks.
+- Work content stays under `work/` by default. What work detail may appear in a personal note is the user's call.
