@@ -271,6 +271,20 @@ test_layout_notes_skill_exists_with_frontmatter() {
   if grep -q '^description: ' "$f"; then ok; else fail "notes skill lacks a description line"; fi
 }
 
+test_layout_morning_skill_exists_with_rules() {
+  local f="$ROOT/shared/skills/morning/SKILL.md" c
+  if [ -f "$f" ]; then ok; else fail "missing shared/skills/morning/SKILL.md"; return; fi
+  if [ "$(head -1 "$f")" = "---" ]; then ok; else fail "morning skill does not start with frontmatter"; fi
+  if grep -q '^name: morning$' "$f"; then ok; else fail "morning skill lacks name: morning"; fi
+  if grep -q '^description: ' "$f"; then ok; else fail "morning skill lacks a description line"; fi
+  c="$(cat "$f")"
+  assert_contains "$c" "## Tasks" "skill names the capture section"
+  assert_contains "$c" "## Today" "skill names the output section"
+  assert_contains "$c" "work/Daily" "skill keeps work items under work/Daily"
+  assert_contains "$c" "at most 5" "skill caps the shortlist"
+  assert_contains "$c" "after the user confirms" "skill gates tracker changes on confirmation"
+}
+
 test_layout_agents_md_points_to_notes_skill() {
   local f="$ROOT/shared/AGENTS.md"
   if grep -q '`notes` skill' "$f"; then ok; else fail "AGENTS.md does not point to the notes skill"; fi
