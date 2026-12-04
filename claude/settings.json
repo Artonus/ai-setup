@@ -57,10 +57,10 @@
       "Bash(git commit --amend:*)",
       "Bash(git commit --no-verify:*)"
     ],
+    "defaultMode": "auto",
     "additionalDirectories": [
       "~/Notes"
-    ],
-    "defaultMode": "auto"
+    ]
   },
   "model": "sonnet",
   "skillOverrides": {
@@ -142,7 +142,7 @@
   "tui": "fullscreen",
   "theme": "dark",
   "editorMode": "normal",
-  "verbose": true,
+  "verbose": false,
   "remoteControlAtStartup": false,
   "inputNeededNotifEnabled": true,
   "agentPushNotifEnabled": false
