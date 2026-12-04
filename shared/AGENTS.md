@@ -50,3 +50,7 @@ Personal and `ai-setup` work is tracked in Linear, through the Linear tools when
 - Create an issue only when the user asks or confirms. Put it in the `Prywatne` project unless the user names another one.
 - Write descriptions for a person to read. Put long agent detail in a collapsible "Agent notes" section at the end.
 - Do not use any other tracker here. A work overlay may add a `work-tracker` skill; when it is available and the task belongs to a work repo, follow that skill instead of this section.
+
+## Sharing files
+
+The user cannot open bare paths or `file://` links. Whenever you want them to see a file (HTML, report, screenshot, PDF, generated output), follow the `sharing-files` skill: run `share-file <path>` and give the resulting `http://127.0.0.1:8080/...` URL as a clickable Markdown link. Never share secrets or personal data this way.

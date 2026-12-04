@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# share-file: copy a file or folder into the shared web root and print its http URL.
+#
+#   share-file <path> [subdir]    copy <path> to $SHARE_DIR/<subdir>/ (default subdir: today's date)
+#
+# Env: SHARE_DIR (default ~/share), SHARE_PORT (default 8080). Starts the server if needed.
+# Never share files with secrets, credentials or personal data the user did not ask to see.
+set -euo pipefail
+
+[ $# -ge 1 ] || { echo "usage: share-file <path> [subdir]" >&2; exit 2; }
+src="$1"
+sub="${2:-$(date +%F)}"
+[ -e "$src" ] || { echo "share-file: no such path: $src" >&2; exit 1; }
+
+DIR="${SHARE_DIR:-$HOME/share}"
+base="$(share-up)"
+mkdir -p "$DIR/$sub"
+cp -a "$src" "$DIR/$sub/"
+name="$(basename "$src")"
+[ -d "$src" ] && name="$name/"
+printf '%s%s/%s\n' "$base" "$sub" "$name"

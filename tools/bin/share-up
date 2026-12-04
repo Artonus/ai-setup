@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# share-up: start (idempotently) the local nginx container that serves ~/share over http.
+#
+#   share-up            ensure the container runs; print the base URL
+#
+# Env: SHARE_DIR (default ~/share), SHARE_PORT (default 8080), SHARE_NAME (default share-server).
+# Binds to 127.0.0.1 only; the folder is mounted read-only.
+set -euo pipefail
+
+DIR="${SHARE_DIR:-$HOME/share}"
+PORT="${SHARE_PORT:-8080}"
+NAME="${SHARE_NAME:-share-server}"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/share-server"
+CONF="$CONF_DIR/default.conf"
+
+command -v docker >/dev/null || { echo "share-up: docker not found" >&2; exit 1; }
+mkdir -p "$DIR" "$CONF_DIR"
+
+cat > "$CONF" <<'CONF'
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  charset utf-8;
+  autoindex on;
+  add_header Cache-Control "no-store" always;
+}
+CONF
+
+state="$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo missing)"
+if [ "$state" = "true" ]; then
+  : # already running
+else
+  [ "$state" = "false" ] && docker rm -f "$NAME" >/dev/null
+  docker run -d --name "$NAME" --restart unless-stopped \
+    -p "127.0.0.1:$PORT:80" \
+    -v "$DIR:/usr/share/nginx/html:ro" \
+    -v "$CONF:/etc/nginx/conf.d/default.conf:ro" \
+    nginx:alpine >/dev/null
+fi
+echo "http://127.0.0.1:$PORT/"
