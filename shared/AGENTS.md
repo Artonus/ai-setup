@@ -51,6 +51,10 @@ Personal and `ai-setup` work is tracked in Linear, through the Linear tools when
 - Write descriptions for a person to read. Put long agent detail in a collapsible "Agent notes" section at the end.
 - Do not use any other tracker here. A work overlay may add a `work-tracker` skill; when it is available and the task belongs to a work repo, follow that skill instead of this section.
 
+## Morning brief
+
+`/morning` and "plan my day" write into today's daily note (`~/Notes/Daily/YYYY-MM-DD.md`) by following the `morning` skill, and the `work-status` skill when present. Never build an HTML or web brief for it, even if a skill of another source named `morning` describes one.
+
 ## Sharing files
 
 The user cannot open bare paths or `file://` links. Whenever you want them to see a file (HTML, report, screenshot, PDF, generated output), follow the `sharing-files` skill: run `share-file <path>` and give the resulting `http://127.0.0.1:8080/...` URL as a clickable Markdown link. Never share secrets or personal data this way.

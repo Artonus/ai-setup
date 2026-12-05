@@ -295,6 +295,16 @@ test_layout_morning_skill_exists_with_rules() {
   assert_contains "$c" "at most 5" "skill caps the shortlist"
   assert_contains "$c" "after the user confirms" "skill gates tracker changes on confirmation"
   assert_contains "$c" "notes-keeper" "skill uses the notes-keeper agent for the research step"
+  assert_contains "$c" "Never build an HTML page" "skill forbids a web brief"
+  assert_contains "$c" "## Carried over from" "skill carries open items into today's note"
+  assert_contains "$c" "work-status" "skill hooks the work-status overlay skill"
+}
+
+test_layout_agents_md_morning_goes_to_daily_note() {
+  local c
+  c="$(cat "$ROOT/shared/AGENTS.md")"
+  assert_contains "$c" "## Morning brief" "AGENTS.md has the morning brief rule"
+  assert_contains "$c" "Never build an HTML or web brief" "AGENTS.md forbids a web brief"
 }
 
 test_layout_agents_md_points_to_notes_skill() {
