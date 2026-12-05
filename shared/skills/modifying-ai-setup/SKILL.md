@@ -9,7 +9,7 @@ description: Use when adding, editing, renaming or removing a global skill, agen
 
 `~/.claude` and `~/.config/opencode` are install targets, not sources. Their files are symlinks into the `ai-setup` repo (or generated from it). Every change is made in the repo, then installed with `install.sh`.
 
-**Never edit, create, move or delete a skill, agent, command, `AGENTS.md`, `CLAUDE.md` or config file at its installed location.** Violating the letter of this is violating the spirit: editing "through the symlink" is still a direct edit and bypasses review, git history and the work overlay.
+**Never edit, create, move or delete a skill, agent, command, `AGENTS.md`, `CLAUDE.md` or config file at its installed location**, not even through a symlink: the change belongs in the repo so review, git history and the work overlay apply.
 
 ## Steps
 
@@ -24,7 +24,7 @@ description: Use when adding, editing, renaming or removing a global skill, agen
    | Agent / command | `shared/agents/<name>.md`, `shared/commands/<name>.md` |
    | Claude settings, MCP | `claude/settings.json`, `claude/mcp.json` |
    | OpenCode config | `opencode/opencode.json` |
-   | Third-party skills | `vendor/anthropic-skills` (submodule; do not edit, add your own in `shared/skills/`) |
+   | Third-party skills | `vendor/*` submodules (do not edit; add your own in `shared/skills/`) |
 
 3. Make the change there, matching the surrounding style. Add a test in `tests/` if the installer or layout is affected.
 4. **Find the private overlay before any install, every time.** Agent shells often do not have `AI_SETUP_OVERLAY` set, and an install without it prunes every overlay link as stale and drops the overlay's config merge.
