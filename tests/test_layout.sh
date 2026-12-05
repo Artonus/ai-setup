@@ -29,9 +29,11 @@ test_layout_gitignore_covers_private_files() {
 test_layout_settings_declare_defaults_and_plugins() {
   local s="$ROOT/claude/settings.json" p
   if jq -e '.tui == "fullscreen"' "$s" >/dev/null; then ok; else fail "tui not set"; fi
-  for p in superpowers frontend-design context7; do
+  for p in superpowers context7; do
     if jq -e --arg p "$p@claude-plugins-official" '.enabledPlugins[$p] == true' "$s" >/dev/null; then ok; else fail "plugin $p not enabled"; fi
   done
+  # Disabled on purpose: duplicates the vendored frontend-design skill.
+  if jq -e '.enabledPlugins["frontend-design@claude-plugins-official"] == false' "$s" >/dev/null; then ok; else fail "plugin frontend-design not disabled"; fi
 }
 
 test_layout_settings_register_notes_hooks() {

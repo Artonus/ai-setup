@@ -63,6 +63,9 @@
     ]
   },
   "model": "sonnet",
+  "env": {
+    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"
+  },
   "skillOverrides": {
     "brainstorming": "off",
     "context7-mcp": "off",
@@ -72,7 +75,29 @@
     "to-issues": "off",
     "to-prd": "off",
     "write-a-skill": "off",
-    "zoom-out": "off"
+    "zoom-out": "off",
+    "academy-guide": "off",
+    "algorithmic-art": "off",
+    "brand-guidelines": "off",
+    "canvas-design": "off",
+    "doc-coauthoring": "off",
+    "docx": "off",
+    "internal-comms": "off",
+    "mcp-builder": "off",
+    "pdf": "off",
+    "pptx": "off",
+    "skill-creator": "off",
+    "slack-gif-creator": "off",
+    "theme-factory": "off",
+    "web-artifacts-builder": "off",
+    "webapp-testing": "off",
+    "xlsx": "off",
+    "codebase-design": "off",
+    "domain-modeling": "off",
+    "grilling": "off",
+    "prototype": "off",
+    "research": "off",
+    "wizard": "off"
   },
   "hooks": {
     "PreToolUse": [
@@ -93,7 +118,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash '/home/bbratus@atsi.zab/.claude/hooks/herdr-agent-state.sh' session",
+            "command": "[ -f \"$HOME/.claude/hooks/herdr-agent-state.sh\" ] && bash \"$HOME/.claude/hooks/herdr-agent-state.sh\" session || true",
             "timeout": 10
           }
         ]
@@ -135,7 +160,7 @@
   },
   "enabledPlugins": {
     "superpowers@claude-plugins-official": true,
-    "frontend-design@claude-plugins-official": true,
+    "frontend-design@claude-plugins-official": false,
     "context7@claude-plugins-official": true
   },
   "effortLevel": "high",
